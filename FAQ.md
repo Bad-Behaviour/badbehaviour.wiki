@@ -30,4 +30,4 @@ If the above did not solve your problem, then please turn on verbose logging, wa
 
 Q: I don’t use WordPress; can I still use Bad Behavior?
 
-A: Yes! As part of Bad Behavior’s modular design, we have provided a generic interface where Bad Behavior can be easily ported to virtually any PHP-based blog, forum, wiki or CMS. In fact, some ports are already available. If your PHP-based software is not listed, you may need a little PHP knowledge to get it fully integrated into your software, however. Look for a detailed [porting guide](/support/porting-guide/) to be published here soon!
+A: Yes! As part of Bad Behavior’s modular design, we have provided a generic interface where Bad Behavior can be easily ported to virtually any PHP-based blog, forum, wiki or CMS. In fact, some ports are already available. If your PHP-based software is not listed, you may need a little PHP knowledge to get it fully integrated into your software, however. Look for a detailed [[porting guide|Porting-Guide]] to be published here soon!
