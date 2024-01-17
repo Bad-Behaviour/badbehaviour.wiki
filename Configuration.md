@@ -4,7 +4,7 @@ For some ports, these options are set within the settings.ini file. A sample fil
 
 Other ports, such as WordPress, ignore settings.ini and have a built-in administrative page where you can change these settings.
 
-See the [documentation for your platform](/support/installation/) for instructions on how to set Bad Behavior’s settings. Note that Bad Behavior’s default options are fine for most users. Also note that some ports provide additional options specific to that host platform; such options are also documented in the instructions for that platform.
+See the [[documentation for your platform|Installation]] for instructions on how to set Bad Behavior’s settings. Note that Bad Behavior’s default options are fine for most users. Also note that some ports provide additional options specific to that host platform; such options are also documented in the instructions for that platform.
 
 Display Statistics (default off): On some platforms, enabling this option will add a blurb to your web site footer advertising Bad Behavior’s presence and the number of recently blocked requests. Sites receiving more than 1,000 visitors per day should leave this option disabled as it is database intensive. This option is not available or has no effect when logging is not in use.
 
