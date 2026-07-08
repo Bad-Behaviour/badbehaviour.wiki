@@ -1,7 +1,34 @@
-If you want to install Bad Behavior to a system other than those to which it has already been ported, you will almost certainly need some knowledge of PHP or some assistance by someone who does have such knowledge. These notes should get you in the right direction.
+# Porting Guide
 
-By default Bad Behavior can provide protection to any PHP script out of the box, but it cannot provide logging. If you are willing to live without Bad Behavior’s detailed logs, simply install the Bad Behavior folder somewhere on your server, and then call `require_once('/path/to/Bad-Behavior/bad-behavior-generic.php');` from your PHP script. I recommend placing this function call in a common piece of PHP code which is loaded from all parts of your PHP-based software, so that it can provide protection to all parts of your software.
+As of version 2.3.0, the preferred method for integrating Bad Behaviour into a new platform is by implementing the `BadBehaviour\Core\HostAdapterInterface`. This modern OOP approach replaces the old method of hooking global callback functions.
+
+## Modern Out-of-the-Box Protection
+
+If you simply want to drop Bad Behaviour into a custom PHP project without database logging, you can use the included `GenericAdapter` out of the box:
+
+```php
+require 'vendor/autoload.php';
+
+use BadBehaviour\Core\BadBehaviour;
+use BadBehaviour\Core\Adapter\GenericAdapter;
+
+$adapter = new GenericAdapter();
+$bb = new BadBehaviour($adapter);
+$bb->run();
+```
 
 Please note that Bad Behavior relies on its database logging for some parts of its spam protection, and thus will run in a degraded mode when no logging is available.
 
-If you just can’t live without logging, you will need to provide a database connection. Bad Behavior uses callbacks whenever it needs to run a database query; in order to provide this functionality, you will need to provide the appropriate hooks into your PHP-based software’s database and add them into the bad-behavior-generic.php file. The code has stub functions which show what is needed, and you can use the bad-behavior-wordpress.php file as an example to work from, though your implementation will necessarily be different.
+## Porting to a New Platform
+
+To add Bad Behaviour to a new platform (e.g., a custom CMS, Laravel, Symfony, etc.), you simply create a class that implements `BadBehaviour\Core\HostAdapterInterface`. This bridges the core library with your platform's database and settings.
+
+Please refer to the [[Writing a Custom Adapter|Writing-a-Custom-Adapter]] page for a complete, step-by-step tutorial and an example of how to build an adapter.
+
+## Legacy Port Support
+
+If you maintain an existing port that used the pre-2.3.0 procedural method—where you modified `bad-behaviour-generic.php` and defined global functions like `bb2_db_query()`, `bb2_db_escape()`, `bb2_insert()`, and `bb2_read_settings()`—your existing code will still work. 
+
+The legacy bootstrap files (`bad-behaviour-generic.php`, `bad-behaviour-mediawiki.php`, etc.) have been converted into backward-compatible shims. They automatically detect the environment, instantiate the new OOP classes internally, and route the old global function calls to the appropriate Adapter classes.
+
+However, global function overrides for settings and database hooks have been deprecated in favor of the OOP `HostAdapterInterface`. You are highly encouraged to migrate your custom port to an Adapter class for future compatibility.
