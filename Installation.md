@@ -23,7 +23,11 @@ use BadBehaviour\Core\Adapter\GenericAdapter;
 $custom = ['strict' => true];
 $adapter = new GenericAdapter();
 $bb = new BadBehaviour($adapter, $custom);
-$bb->run();
+
+if ($bb->run())
+{
+	exit; // Bad Behaviour blocked the request
+}
 ```
 
 **MediaWiki (e.g. `LocalSettings.php`):**
@@ -48,7 +52,11 @@ use BadBehaviour\Core\Adapter\WackoWikiAdapter;
 
 $adapter = new WackoWikiAdapter($db);
 $bb = new BadBehaviour($adapter);
-$bb->run();
+
+if ($bb->run())
+{
+	exit; // Bad Behaviour blocked the request
+}
 ```
 
 ## Legacy Drop-In Installation
