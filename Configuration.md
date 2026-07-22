@@ -12,7 +12,11 @@ $custom_settings = [
 ];
 
 $bb = new BadBehaviour($adapter, $custom_settings);
-$bb->run();
+
+if ($bb->run())
+{
+	exit; // Bad Behaviour blocked the request
+}
 ```
 
 ## Available Settings
