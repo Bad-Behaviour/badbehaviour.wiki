@@ -1,44 +1,167 @@
 # Configuration
 
-Bad Behavior has several options which apply to all ports. As of 2.3.0, these settings can be passed directly as an array to the `BadBehaviour` constructor, or read from the adapter's environment.
+Bad Behaviour 3.0 uses a structured INI configuration. Copy `settings.ini.example` to `settings.ini` and customize.
 
 ## Passing Custom Settings (OOP)
 
 ```php
-$custom_settings = [
+use BadBehaviour\Core\BadBehaviour;
+use BadBehaviour\Core\Adapter\GenericAdapter;
+use BadBehaviour\Configuration;
+
+$custom = [
     'strict' => true,
-    'logging' => true,
-    'reverse_proxy' => true,
+    'allowed_ai_crawlers' => ['GPTBot', 'ClaudeBot'],
+    'block_unverified_ai' => true,
+    'strict_ai' => true,
+    'dnsbl_lists' => ['zen.spamhaus.org', 'bl.spamcop.net'],
 ];
 
-$bb = new BadBehaviour($adapter, $custom_settings);
+$adapter = new GenericAdapter();
+$config = Configuration::from_array($custom, $adapter);
+$bb = new BadBehaviour($config);
 
-if ($bb->run())
-{
-	exit; // Bad Behaviour blocked the request
+$result = $bb->run();
+if (!$result->is_allowed()) {
+    $bb->handle_result($result);
 }
 ```
 
 ## Available Settings
 
-**Display Statistics** (default off): On some platforms, enabling this option will add a blurb to your web site footer advertising Bad Behavior’s presence and the number of recently blocked requests. Sites receiving more than 1,000 visitors per day should leave this option disabled as it is database intensive. This option is not available or has no effect when logging is not in use.
+### Core Settings
 
-**Logging** (default on): You can disable logging entirely, but this is not recommended since it may cause additional spam to get through. Logging is only available on platforms with a connected database.
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `logging` | bool | `true` | Enable logging of blocked/allowed requests |
+| `verbose` | bool | `false` | Log all requests (not just blocked) - impacts performance |
+| `strict` | bool | `false` | Enable strict protocol checks (may block old browsers) |
 
-**Verbose Logging** (default off): Turning on verbose mode causes all HTTP requests to be logged. When verbose mode is off, only blocked requests and a few suspicious (but permitted) requests are logged. Verbose mode is off by default. Using verbose mode is not recommended as it can significantly slow down your site; it exists to capture data from live spammers which are not being blocked.
+### Reverse Proxy Settings
 
-**Strict Mode** (default off): Bad Behavior operates in two blocking modes: normal and strict. When strict mode is enabled, some additional checks for buggy software which have been spam sources are enabled, but occasional legitimate users using the same software (usually corporate or government users using very old software) may be blocked as well. It is up to you whether you want to have the government reading your blog, or keep away more spammers.
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `reverse_proxy.enabled` | bool | `false` | Enable if behind reverse proxy/CDN |
+| `reverse_proxy.header` | string | `"X-Forwarded-For"` | Header containing client IP |
+| `reverse_proxy.addresses` | array | `[]` | Trusted proxy CIDR ranges |
 
-**Allow Offsite Forms** (default false): Bad Behavior normally prevents your site from receiving data posted from forms on other web sites. This prevents spammers from, e.g., using a Google cached version of your web site to send you spam. However, some web applications such as OpenID require that your site be able to receive form data in this way. If you are running OpenID, enable this option.
+**Common Cloudflare IPs** (add to `addresses[]`):
+```
+173.245.48.0/20, 103.21.244.0/22, 103.22.200.0/22, 103.31.4.0/22
+141.101.64.0/18, 108.162.192.0/18, 190.93.240.0/20, 188.114.96.0/20
+197.234.240.0/22, 198.41.128.0/17, 162.158.0.0/15, 104.16.0.0/13
+104.24.0.0/14, 172.64.0.0/13, 131.0.72.0/22
+```
 
-**http:BL API Key** (no default): Bad Behavior is capable of using data from the [http:BL](https://www.projecthoneypot.org/faq.php#g) service provided by [Project Honey Pot](https://www.projecthoneypot.org/) to screen requests. This is purely optional; however if you wish to use it, you must [sign up for the service](https://www.projecthoneypot.org/account_login.php) and obtain an API key. To disable http:BL use, remove the API key from your settings.
+### Form Protection
 
-**http:BL Threat Level** (default 25): This number provides a measure of how suspicious an IP address is, based on activity observed at Project Honey Pot. Bad Behavior will block requests with a threat level equal or higher to this setting. Project Honey Pot has [more information on this parameter](https://www.projecthoneypot.org/threat_info.php).
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `offsite_forms` | bool | `false` | Block POSTs from off-site forms |
 
-**http:BL Maximum Age** (default 30): This is the number of days since suspicious activity was last observed from an IP address by Project Honey Pot. Bad Behavior will block requests with a maximum age equal to or less than this setting. Project Honey Pot has [more information on this parameter](https://www.projecthoneypot.org/threat_info.php).
+### http:BL (Project Honey Pot)
 
-**Reverse Proxy** (default off): If your web server is behind a reverse proxy, load balancer or content distribution network, you may need to enable this option in order for Bad Behavior to screen requests properly. This option does not apply to most users and should be left off unless you are absolutely certain that you need it. If you use the CloudFlare service, you should enable this option.
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `httpbl_key` | string | `""` | API key from Project Honey Pot |
+| `httpbl_threat` | int | `25` | Threat score threshold (0-255) |
+| `httpbl_maxage` | int | `30` | Max days since last activity |
 
-**Reverse Proxy Header** (default “X-Forwarded-For”): When a reverse proxy is in use, Bad Behavior looks at this HTTP header to determine the actual source IP address for each web request. Your reverse proxy or load balancer must add an HTTP header containing the remote IP address where the connection originated. Most do this by default; check the configuration for your reverse proxy or load balancer to ensure that this header is sent. If you use the CloudFlare service, you should change this option to “CF-Connecting-IP”.
+### DNSBL Lists
 
-**Reverse Proxy Addresses** (no default): In some server farm configurations, Bad Behavior may be unable to determine whether a remote request originated from your reverse proxy/load balancer or arrived directly. In this case, you should add all of the internal IP addresses for your reverse proxy/load balancer servers, as seen from the origin server. These can usually be omitted; however if you have a configuration where some requests can bypass the reverse proxy/load balancer and connect to the origin server directly, then you should use this option. You should also use this option when incoming requests pass through two or more reverse proxies before reaching the origin server.
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `dnsbl_lists` | array | `["zen.spamhaus.org", "bl.spamcop.net"]` | Additional DNSBL lists |
+
+### AI Crawler Control
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `allowed_ai_crawlers` | array | `[]` | AI crawler tokens to allow (GPTBot, ClaudeBot, etc.) |
+| `block_unverified_ai` | bool | `true` | Block AI crawlers that don't verify via DNS/IP |
+| `strict_ai` | bool | `false` | Block even verified AI crawlers not in allow list |
+
+**Supported AI Crawler Tokens:**
+- `GPTBot` (OpenAI)
+- `ClaudeBot` (Anthropic)
+- `Google-Extended` (Google Vertex/Bard)
+- `PerplexityBot` (Perplexity)
+- `CohereBot` (Cohere)
+- `Meta-ExternalAgent` (Meta)
+- `Applebot-Extended` (Apple)
+- `YouBot` (You.com)
+- `KagiBot` (Kagi Search)
+
+### Bot Category Blocking
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `blocked_bot_categories` | array | `["malicious"]` | Bot categories to block |
+
+**Categories:** `search_engine`, `ai_crawler`, `social_crawler`, `seo_crawler`, `archive_crawler`, `monitoring`, `malicious`
+
+### Rate Limiting
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `rate_limit_enabled` | bool | `true` | Enable rate limiting |
+| `rate_limits.global.requests` | int | `1000` | Requests per window |
+| `rate_limits.global.window` | int | `3600` | Window in seconds |
+| `rate_limits.per_minute.requests` | int | `60` | Requests per minute |
+| `rate_limits.post.requests` | int | `30` | POST requests per window |
+| `rate_limits.login.requests` | int | `10` | Login attempts per window |
+
+### Custom Rules
+
+```ini
+custom_rules[] = {"type": "ip", "value": "192.0.2.0/24", "action": "block", "id": "test_network"}
+custom_rules[] = {"type": "ua_regex", "value": "badbot\\d+", "action": "block", "id": "badbot_pattern"}
+custom_rules[] = {"type": "country", "value": "CN", "action": "challenge", "id": "china_challenge"}
+custom_rules[] = {"type": "asn", "value": "AS12345", "action": "block", "id": "bad_asn"}
+```
+
+**Rule Types:** `ip`, `ua_regex`, `ua_contains`, `asn`, `country`, `header`
+**Actions:** `allow`, `block`, `challenge`, `log`
+
+### Fingerprint Blocking
+
+```ini
+[fingerprints]
+bad_ja3[] = "771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-21,29-23-24,0"
+bad_h2[] = "a1b2c3d4e5f67890"
+bot_header_orders[] = "a1b2c3d4e5f67890"
+```
+
+### GeoIP / ASN Blocking
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `geoip_enabled` | bool | `false` | Enable GeoIP lookups |
+| `geoip_database_path` | string | `""` | Path to MaxMind DB |
+| `blocked_countries` | array | `[]` | ISO country codes to block |
+| `blocked_asns` | array | `[]` | ASN numbers to block |
+
+### Challenge System
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `challenge_enabled` | bool | `false` | Enable challenges |
+| `challenge_provider` | string | `"builtin"` | `builtin`, `hcaptcha`, `recaptcha`, `turnstile` |
+| `challenge_site_key` | string | `""` | Provider site key |
+| `challenge_secret_key` | string | `""` | Provider secret key |
+| `recaptcha_min_score` | float | `0.5` | reCAPTCHA v3 minimum score |
+
+### Logging
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `log_destination` | string | `"database"` | `database`, `syslog`, `file`, `json` |
+| `log_file_path` | string | `""` | Path for file logging |
+| `log_json_format` | bool | `false` | Use JSON format for logs |
+
+### Performance
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `skip_static_extensions` | array | `["css","js","png",...]` | Extensions to skip |
+| `skip_static_paths` | array | `["/static/","/assets/",...]` | Path prefixes to skip |
