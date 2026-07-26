@@ -85,7 +85,6 @@ src/
 ## Quick Links
 * [[Installation|Installation]]
 * [[Configuration|Configuration]]
-* Configuration.md *|Configuration]]
 * [[Writing a Custom Adapter|Writing-a-Custom-Adapter]]
 * [[Understanding Error Codes|Understanding-Error-Codes]]
 * [[Troubleshooting|Troubleshooting]]
