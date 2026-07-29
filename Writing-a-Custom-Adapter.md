@@ -1,87 +1,66 @@
 # Writing a Custom Adapter
 
-As of Bad Behaviour 3.0, the library relies on Dependency Injection to communicate with host platforms. To integrate Bad Behaviour into a new or unsupported framework, you need to write a custom Adapter by implementing the `BadBehaviour\Core\Interfaces\AdapterInterface`.
+As of Bad Behaviour 3.0, the library relies on Dependency Injection to communicate with host platforms. To integrate Bad Behaviour into a new or unsupported framework, you need to write a custom Adapter by implementing `BadBehaviour\Core\Interfaces\AdapterInterface` (and optionally `BadBehaviour\Core\Interfaces\CacheInterface` for rate limiting / behavioral storage).
 
-## Step 1: Create the Class
+The Adapter handles:
 
-Create a class that implements the interface. The interface dictates how Bad Behaviour interacts with your host environment (database queries, escaping, getting configuration, etc).
+1. Loading configuration from your platform's config file (`bb_config.php`)
+2. Database logging of blocked requests
+3. Whitelist lookups
+4. Cache / counter storage (rate limits, behavioral profiles)
+5. GeoIP lookups (optional)
+6. Challenge verification (optional)
+7. Email / contact info for the block page
+
+## Step 1: Implement the interfaces
 
 ```php
 <?php
 namespace MyFramework\Integration;
 
 use BadBehaviour\Core\Interfaces\AdapterInterface;
+use BadBehaviour\Core\Interfaces\CacheInterface;
 use BadBehaviour\Util\RequestPackage;
 use BadBehaviour\Core\Result;
 
-class MyFrameworkAdapter implements AdapterInterface
+class MyFrameworkAdapter implements AdapterInterface, CacheInterface
 {
     private $db;
-    private array $settings = [];
+    private string $cache_dir;
+    private array $counters = [];
+    private array $sets = [];
 
     public function __construct($db)
     {
         $this->db = $db;
+        $this->cache_dir = sys_get_temp_dir() . '/myframework_badbehaviour/';
+        @mkdir($this->cache_dir, 0755, true);
     }
 
-    // Core Interface Methods
-    public function get_date_string(): string
-    {
-        return gmdate('Y-m-d H:i:s');
-    }
+    // =====================================================
+    // CONFIGURATION
+    // =====================================================
 
-    public function get_affected_rows($result): int
+    public function get_settings(): array
     {
-        return $this->db->affectedRows();
-    }
-
-    public function escape_string(string $string): string
-    {
-        return $this->db->real_escape_string($string);
-    }
-
-    public function get_num_rows($result): int
-    {
-        return $result->numRows();
-    }
-
-    public function query(string $query)
-    {
-        return $this->db->query($query);
-    }
-
-    public function get_rows($result): array
-    {
-        $rows = [];
-        while ($row = $result->fetchAssoc()) {
-            $rows[] = $row;
+        // Load your platform's bb_config.php or equivalent
+        $file = __DIR__ . '/../config/bb_config.php';
+        if (!file_exists($file)) {
+            return [];
         }
-        return $rows;
+        return require $file;
     }
 
-    public function get_insert_sql(array $settings, array $package, string $key): string
+    public function get_whitelist(): array
     {
-        $ip = $this->escape_string($package['ip']);
-        $ua = $this->escape_string($package['user_agent']);
-        $uri = $this->escape_string($package['request_uri']);
-        $method = $this->escape_string($package['request_method']);
-        $code = $this->escape_string($package['status_code'] ?? '');
-        $message = $this->escape_string($package['status_message'] ?? '');
-        $support = $this->escape_string($package['support_key'] ?? '');
-        $bot_cat = $this->escape_string($package['metadata']['bot_category'] ?? '');
-        $bot_ver = $package['metadata']['bot_verified'] ?? false ? 1 : 0;
-        $ja3 = $this->escape_string($package['ja3'] ?? '');
-        $h2 = $this->escape_string($package['h2_settings'] ? substr(hash('sha256', $package['h2_settings']), 0, 16) : '');
-        $hdr = $this->escape_string(substr(hash('sha256', implode(',', array_keys($package['headers_mixed']))), 0, 16));
-        $asn = $this->escape_string($package['asn'] ?? '');
-        $country = $this->escape_string($package['country'] ?? '');
-        $time_ms = (int)($package['request_time'] * 1000);
-
-        return "INSERT INTO `{$settings['log_table']}` 
-            (`ip`,`ua`,`uri`,`method`,`status_code`,`status_message`,`support_key`,
-             `bot_category`,`bot_verified`,`ja3`,`h2_hash`,`header_order_hash`,`asn`,`country`,`request_time_ms`)
-            VALUES ('$ip','$ua','$uri','$method','$code','$message','$support',
-                    '$bot_cat',$bot_ver,'$ja3','$h2','$hdr','$asn','$country',$time_ms)";
+        $file = __DIR__ . '/../config/bb_whitelist.conf';
+        return parse_ini_file($file, true, INI_SCANNER_TYPED) ?: [
+            'ip'        => [],
+            'useragent' => [],
+            'url'       => [],
+            'asn'       => [],
+            'country'   => [],
+        ];
     }
 
     public function get_email(): string
@@ -89,122 +68,206 @@ class MyFrameworkAdapter implements AdapterInterface
         return 'admin@myframework.com';
     }
 
-    public function read_whitelist(): array
-    {
-        return @parse_ini_file('config/bb_whitelist.ini', true) ?: [];
-    }
-
-    public function read_settings(): array
-    {
-        return [
-            'log_table' => 'bad_behaviour',
-            'display_stats' => false,
-            'strict' => false,
-            'verbose' => false,
-            'logging' => true,
-            'httpbl_key' => '',
-            'httpbl_threat' => 25,
-            'httpbl_maxage' => 30,
-            'offsite_forms' => false,
-            'reverse_proxy' => false,
-            'reverse_proxy_header' => 'X-Forwarded-For',
-            'reverse_proxy_addresses' => [],
-        ];
-    }
-
-    public function write_settings(array $settings): bool
-    {
-        return false; // Implement if your framework saves settings dynamically
-    }
-
-    public function install(): void
-    {
-        // Run table creation logic here if not already handled by the framework
-    }
-
     public function get_relative_path(): string
     {
         return '/';
     }
 
-    public function get_table_structure(string $name): string
+    // =====================================================
+    // DATABASE / LOGGING
+    // =====================================================
+
+    public function get_table_schema(string $table_name): string|array
     {
-        return "CREATE TABLE IF NOT EXISTS `$name` (
-            `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            `ip` VARBINARY(16) NOT NULL,
-            `date` DATETIME NOT NULL,
-            `method` VARCHAR(8) NOT NULL,
-            `uri` VARCHAR(2048) NOT NULL,
-            `ua` TEXT,
-            `status_code` VARCHAR(50) NOT NULL,
-            `status_message` TEXT,
-            `support_key` VARCHAR(64),
-            `bot_category` VARCHAR(32),
-            `bot_verified` BOOLEAN DEFAULT FALSE,
-            `ja3` CHAR(32),
-            `h2_hash` CHAR(16),
-            `header_order_hash` CHAR(16),
-            `asn` VARCHAR(32),
-            `country` CHAR(2),
-            `request_time_ms` INT UNSIGNED,
-            PRIMARY KEY (`id`),
-            KEY `idx_ip` (`ip`),
-            KEY `idx_status` (`status_code`),
-            KEY `idx_date` (`date`),
-            KEY `idx_bot` (`bot_category`, `bot_verified`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+        // Return array of SQL statements (multi-statement for SQLite)
+        return [
+            "CREATE TABLE IF NOT EXISTS `{$table_name}` (
+                `log_id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `ip` VARCHAR(45) NOT NULL DEFAULT '',
+                `host` VARCHAR(2083) NOT NULL DEFAULT '',
+                `date` DATETIME NOT NULL,
+                `request_method` VARCHAR(8) NOT NULL DEFAULT '',
+                `request_uri` VARCHAR(2048) NOT NULL DEFAULT '',
+                `request_uri_hash` CHAR(40) NOT NULL DEFAULT '',
+                `server_protocol` VARCHAR(12) NOT NULL DEFAULT '',
+                `http_headers` TEXT NOT NULL,
+                `user_agent` TEXT,
+                `user_agent_hash` CHAR(40) NOT NULL DEFAULT '',
+                `request_entity` TEXT DEFAULT NULL,
+                `status_code` VARCHAR(50) NOT NULL DEFAULT '',
+                `status_message` TEXT,
+                `support_key` VARCHAR(64),
+                `bot_category` VARCHAR(32),
+                `bot_verified` BOOLEAN DEFAULT FALSE,
+                `ja3` CHAR(32),
+                `h2_hash` CHAR(16),
+                `header_order_hash` CHAR(16),
+                `asn` VARCHAR(32),
+                `country` CHAR(2),
+                `request_time_ms` INT UNSIGNED,
+                PRIMARY KEY (`log_id`),
+                KEY `idx_ip` (`ip`),
+                KEY `idx_status` (`status_code`),
+                KEY `idx_date` (`date`),
+                KEY `idx_user_agent_hash` (`user_agent_hash`),
+                KEY `idx_request_uri_hash` (`request_uri_hash`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        ];
     }
 
-    // Extended Interface Methods (3.0)
+    public function log_request(RequestPackage $package, Result $result): void
+    {
+        $settings = $this->get_settings();
+        $table = $settings['log_table'] ?? 'bad_behaviour';
+
+        $ip       = $this->escape($package->ip);
+        $date     = gmdate('Y-m-d H:i:s');
+        $method   = $this->escape($package->request_method);
+        $uri      = $this->escape($package->request_uri);
+        $uri_hash = substr(hash('sha1', $package->request_uri), 0, 40);
+        $protocol = $this->escape($package->server_protocol);
+        $ua       = $this->escape($package->user_agent);
+        $ua_hash  = substr(hash('sha1', $package->user_agent), 0, 40);
+
+        $headers = "$method $uri $protocol\n";
+        foreach ($package->headers_mixed as $h => $v) {
+            $headers .= "$h: $v\n";
+        }
+        $headers = $this->escape($headers);
+
+        $status_code = $this->escape($result->code->value);
+        $status_message = $this->escape($result->message);
+        $support_key = $this->escape($result->support_key ?? '');
+        $bot_category = $this->escape($result->metadata['bot_category'] ?? '');
+        $bot_verified = ($result->metadata['bot_verified'] ?? false) ? 1 : 0;
+
+        $ja3 = $this->escape($package->ja3 ?? '');
+        $h2  = $this->escape($package->h2_settings ? substr(hash('sha256', $package->h2_settings), 0, 16) : '');
+        $hdr = $this->escape(substr(hash('sha256', implode(',', array_keys($package->headers_mixed))), 0, 16));
+        $asn = $this->escape($package->asn ?? '');
+        $country = $this->escape($package->country ?? '');
+        $time_ms = (int)($package->request_time * 1000);
+
+        $sql = "INSERT INTO `{$table}`
+            (`ip`,`date`,`request_method`,`request_uri`,`request_uri_hash`,`server_protocol`,
+             `http_headers`,`user_agent`,`user_agent_hash`,`status_code`,`status_message`,
+             `support_key`,`bot_category`,`bot_verified`,`ja3`,`h2_hash`,`header_order_hash`,
+             `asn`,`country`,`request_time_ms`)
+            VALUES
+            ('$ip','$date','$method','$uri','$uri_hash','$protocol',
+             '$headers','$ua','$ua_hash','$status_code','$status_message',
+             '$support_key','$bot_category',$bot_verified,'$ja3','$h2','$hdr',
+             '$asn','$country',$time_ms)";
+
+        $this->db->query($sql);
+    }
+
+    public function query(string $sql): bool
+    {
+        try {
+            $this->db->query($sql);
+            return true;
+        } catch (\Throwable $e) {
+            error_log('[BadBehaviour] query failed: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    private function escape(string $s): string
+    {
+        return $this->db->real_escape_string($s);
+    }
+
+    // =====================================================
+    // CACHE INTERFACE — rate limits + behavioral profiles
+    // =====================================================
+
+    public function get(string $key): mixed
+    {
+        $file = $this->cache_dir . md5($key) . '.json';
+        if (!file_exists($file)) return null;
+        $data = json_decode(file_get_contents($file), true);
+        if (!$data || ($data['expires'] ?? 0) < time()) {
+            @unlink($file);
+            return null;
+        }
+        return $data['value'];
+    }
+
+    public function set(string $key, mixed $value, int $ttl): bool
+    {
+        $file = $this->cache_dir . md5($key) . '.json';
+        return file_put_contents($file, json_encode([
+            'value'   => $value,
+            'expires' => time() + $ttl,
+        ]), LOCK_EX) !== false;
+    }
+
+    public function delete(string $key): bool
+    {
+        return @unlink($this->cache_dir . md5($key) . '.json');
+    }
+
     public function increment_counter(string $key, int $window): int
     {
-        // Use Redis/Memcached/APCu for production
-        $key = "bb_ratelimit:$key";
-        $count = (int)($this->cache->get($key) ?? 0) + 1;
-        $this->cache->set($key, $count, $window);
-        return $count;
+        $now = time();
+        $window_start = $now - $window;
+        $counter_key = "counter:$key";
+
+        $data = $this->get($counter_key) ?: ['count' => 0, 'window' => $window_start];
+        if (($data['window'] ?? 0) < $window_start) {
+            $data = ['count' => 0, 'window' => $window_start];
+        }
+        $data['count']++;
+        $this->set($counter_key, $data, $window);
+        return $data['count'];
     }
 
     public function get_counter(string $key): int
     {
-        return (int)($this->cache->get("bb_ratelimit:$key") ?? 0);
+        $data = $this->get("counter:$key");
+        return $data['count'] ?? 0;
     }
 
     public function get_behavior_profile(string $session_id): ?array
     {
-        return $this->cache->get("bb_behavior:$session_id");
+        return $this->get("behavior:$session_id");
     }
 
     public function save_behavior_profile(string $session_id, array $profile, int $ttl): bool
     {
-        return $this->cache->set("bb_behavior:$session_id", $profile, $ttl);
+        return $this->set("behavior:$session_id", $profile, $ttl);
     }
 
     public function add_to_set(string $key, string $value, int $ttl): bool
     {
-        $set = $this->cache->get($key) ?? [];
+        $set = $this->get($key) ?: [];
         $set[$value] = time() + $ttl;
-        return $this->cache->set($key, $set, $ttl);
+        return $this->set($key, $set, $ttl);
     }
 
     public function get_set(string $key): array
     {
-        $set = $this->cache->get($key) ?? [];
+        $set = $this->get($key) ?: [];
         $now = time();
         $set = array_filter($set, fn($exp) => $exp > $now);
-        $this->cache->set($key, $set, 86400);
+        $this->set($key, $set, 86400);
         return array_keys($set);
     }
 
+    // =====================================================
+    // GEOIP / CHALLENGE / LOGGING
+    // =====================================================
+
     public function get_geoip(string $ip): ?array
     {
-        // Integrate with MaxMind GeoIP2 PHP API
+        // Integrate with MaxMind GeoIP2 PHP API here
         return null;
     }
 
     public function verify_challenge(string $response, string $remote_ip): bool
     {
-        // Implement if using external challenge provider
+        // Implement if using an external challenge provider (hCaptcha, reCAPTCHA, Turnstile)
         return false;
     }
 
@@ -235,4 +298,56 @@ if (!$result->is_allowed()) {
 }
 ```
 
-That's it! The core library will now use your adapter to log blocks, check whitelists, and format database interactions transparently.
+The core library will now use your adapter to load settings, log blocks, check whitelists, store rate-limit counters, and persist behavioral profiles.
+
+## Step 3: (Optional) Pass custom settings
+
+If you want to override settings programmatically (e.g., based on per-tenant config):
+
+```php
+$config = Configuration::from_array([
+    'strict' => true,
+    'ai_crawlers' => [
+        'allowed'          => ['GPTBot'],
+        'block_unverified' => true,
+        'strict'           => false,
+    ],
+], $adapter);
+$bb = new BadBehaviour($config);
+```
+
+The defaults from `get_settings()` (which loads your `bb_config.php`) are merged with the array you pass — your overrides win.
+
+## Reference: Minimal stubs
+
+If your platform doesn't need full functionality (e.g., you're prototyping or want to disable features), minimal implementations:
+
+```php
+// CacheInterface — use APCu if available
+public function get(string $key): mixed { return apcu_fetch($key); }
+public function set(string $key, mixed $value, int $ttl): bool { return apcu_store($key, $value, $ttl); }
+public function delete(string $key): bool { apcu_delete($key); return true; }
+public function increment_counter(string $key, int $window): int {
+    $count = (int)apcu_fetch($key) + 1;
+    apcu_store($key, $count, $window);
+    return $count;
+}
+public function get_counter(string $key): int { return (int)apcu_fetch($key); }
+public function get_behavior_profile(string $s): ?array { return apcu_fetch("bb_behavior:$s"); }
+public function save_behavior_profile(string $s, array $p, int $ttl): bool { return apcu_store("bb_behavior:$s", $p, $ttl); }
+public function add_to_set(string $key, string $value, int $ttl): bool { /* ... */ return true; }
+public function get_set(string $key): array { return []; }
+
+// GeoIP — no-op
+public function get_geoip(string $ip): ?array { return null; }
+
+// Challenge — no-op (or integrate provider)
+public function verify_challenge(string $response, string $ip): bool { return false; }
+
+// Logging — error_log fallback
+public function log(string $level, string $message, array $ctx = []): void {
+    error_log("[BadBehaviour] [$level] $message " . json_encode($ctx));
+}
+```
+
+For production-grade references, see `src/Adapter/GenericAdapter.php`, `src/Adapter/WackoWikiAdapter.php`, and `src/Adapter/MediaWikiAdapter.php`.
