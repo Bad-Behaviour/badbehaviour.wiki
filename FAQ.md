@@ -22,16 +22,46 @@ A: No. Bad Behaviour permits search engines which respect [robots.txt](https://w
 
 ## Q: Does Bad Behaviour block AI crawlers?
 
-A: By default, Bad Behaviour 3.0 challenges unverified AI crawlers (GPTBot, ClaudeBot, Google-Extended, PerplexityBot, etc.). You can configure which AI crawlers to allow in `settings.ini`:
+A: By default, Bad Behaviour 3.0 challenges unverified AI crawlers (GPTBot, ClaudeBot, Google-Extended, PerplexityBot, etc.). You can configure which AI crawlers to allow in `config/bb_config.php`:
 
-```ini
-[ai_crawlers]
-allowed[] = "GPTBot"
-allowed[] = "ClaudeBot"
-block_unverified_ai = true
+```php
+'ai_crawlers' => [
+    'allowed' => [
+        'GPTBot',
+        'ClaudeBot',
+        'Google-Extended',
+    ],
+    'block_unverified' => true,
+    'strict'           => false,
+],
 ```
 
-Verified AI crawlers (those that pass DNS/IP verification) not in the allow list will receive a challenge by default, or be blocked if `strict_ai = true`.
+Verified AI crawlers (those that pass DNS/IP verification) not in the allow list will receive a challenge by default, or be blocked if `'strict' => true`.
+
+To enable dynamic IP ranges from official AI provider feeds (so the bot registry stays current), see [Configuration → enable_dynamic_ip_ranges](Configuration.md#enabler_dynamic_ip_ranges-experimental).
+
+## Q: How can I audit/log permitted bots without blocking them?
+
+A: Use `action: 'log'` in `custom_rules`. These rules return `null` from the evaluator so the request continues through the full detection pipeline, and the rule ID is recorded in `Result::metadata['rule_id']` for downstream log filtering.
+
+```php
+'custom_rules' => [
+    [
+        'type'    => 'ua_regex',
+        'value'   => '/Googlebot|Bingbot|DuckDuckBot/i',
+        'action'  => 'log',
+        'id'      => 'audit_search_engines',
+    ],
+    [
+        'type'    => 'ua_contains',
+        'value'   => 'GPTBot',
+        'action'  => 'log',
+        'id'      => 'audit_gptbot',
+    ],
+],
+```
+
+See [Configuration → Custom Rules](Configuration.md#custom-rules-custom_rules) for more examples.
 
 ## Q: A spammer got past Bad Behaviour! What now?
 
@@ -49,15 +79,42 @@ A: Yes! As part of Bad Behaviour's modular 3.0 design, we have provided a `Gener
 
 A: Yes! Enable reverse proxy mode and set the header to `CF-Connecting-IP`:
 
-```ini
-[reverse_proxy]
-enabled = true
-header = "CF-Connecting-IP"
-addresses[] = "173.245.48.0/20"
-addresses[] = "103.21.244.0/22"
-; ... add all Cloudflare IP ranges
+```php
+'reverse_proxy' => [
+    'enabled'   => true,
+    'header'    => 'CF-Connecting-IP',
+    'addresses' => [
+        '173.245.48.0/20',
+        '103.21.244.0/22',
+        // ... add all Cloudflare IP ranges
+    ],
+],
 ```
+
+> ⚠️ **Never enable `enabled=true` without `addresses[]`** — allows IP spoofing.
 
 ## Q: Does Bad Behaviour block legitimate users with VPNs?
 
-A: Bad Behaviour does not block based on VPN usage alone. However, if a VPN IP address is listed on a DNSBL (Spamhaus, SpamCop) or has a high http:BL threat score, it may be blocked. You can whitelist specific IP ranges or ASNs in `whitelist.ini`.
+A: Bad Behaviour does not block based on VPN usage alone. However, if a VPN IP address is listed on a DNSBL (Spamhaus, SpamCop) or has a high http:BL threat score, it may be blocked. You can whitelist specific IP ranges or ASNs in `config/bb_whitelist.conf`.
+
+## Q: Which configuration profile should I start with?
+
+A: See [Configuration → Configuration Profiles](Configuration.md#configuration-profiles-recommended-starting-point). In short:
+
+- **Default** — drop-in 2.x replacement, all AJAX / uploads / HTTP tools work
+- **Medium** — production-grade, adds Client Hints validation + agentic detection (roll out one feature per week)
+- **Strict** — high-security / API-only, may break AJAX/JSON apps and old browsers
+
+If you're migrating from 2.x or shared hosting, start with Default. After 1–2 weeks of monitoring, graduate to Medium.
+
+## Q: Will enabling Client Hints validation break Firefox users?
+
+A: No. Client Hints validation only checks browsers that claim to be Chromium-based (Chrome 89+, Edge, Brave, Vivaldi, Opera 75+). Firefox and Safari do not send `Sec-CH-UA` headers by design, and Bad Behaviour ignores them entirely — they continue to work as before.
+
+The FP risk is for **Electron apps** (Slack, VS Code, Discord) which send Chrome UA but no `Sec-CH-UA` headers. Add them to your whitelist if needed:
+
+```ini
+; config/bb_whitelist.conf
+[useragent]
+electron_apps = "^Mozilla/.*Electron/.*Chrome/[\\d.]+$"
+```
