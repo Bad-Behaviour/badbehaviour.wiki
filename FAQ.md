@@ -61,7 +61,7 @@ A: Use `action: 'log'` in `custom_rules`. These rules return `null` from the eva
 ],
 ```
 
-See [Configuration → Custom Rules](../Configuration#custom-rules-custom_rules) for more examples.
+See [Configuration → Custom Rules](./Configuration#custom-rules-custom_rules) for more examples.
 
 ## Q: A spammer got past Bad Behaviour! What now?
 
@@ -99,7 +99,7 @@ A: Bad Behaviour does not block based on VPN usage alone. However, if a VPN IP a
 
 ## Q: Which configuration profile should I start with?
 
-A: See [Configuration → Configuration Profiles](../Configuration#configuration-profiles-recommended-starting-point)   . In short:
+A: See [Configuration → Configuration Profiles](./Configuration#configuration-profiles-recommended-starting-point)   . In short:
 
 - **Default** — drop-in 2.x replacement, all AJAX / uploads / HTTP tools work
 - **Medium** — production-grade, adds Client Hints validation + agentic detection (roll out one feature per week)
