@@ -10,7 +10,19 @@ Bad Behaviour rejects malicious bots outright, sending an appropriate 4xx error 
 
 Bad Behaviour is fully compatible with reverse proxies, HTTP accelerators, load balancers and content distribution networks. It is fully Section 508/WAI compliant. And it stores personally identifying information for a maximum of seven days, (it is usually not stored at all) making it compatible with virtually any corporate or government privacy requirements.
 
-As of version 3.0, Bad Behaviour is a platform-independent Composer package which uses Adapters to integrate with a given software package (MediaWiki, WordPress, WackoWiki, Laravel, Symfony, etc.). This lets Bad Behaviour run on a very wide variety of Web applications, including personalized custom scripts you may have written.
+As of version 3.0, Bad Behaviour is a platform-independent Composer package that uses Adapters to integrate with a given software package (MediaWiki, WordPress, WackoWiki, Laravel, Symfony, etc.). This lets Bad Behaviour run on a very wide variety of Web applications, including personalized custom scripts you may have written.
+
+### New in 3.0
+
+3.0 closes three modern detection gaps:
+
+| Gap | Solution |
+|-----|----------|
+| Spoofed UA + missing Client Hints | `ClientHintsDetector` — cross-validates `User-Agent` against `Sec-CH-UA`, platform, mobile, full version |
+| Stale IP ranges | `IpFeedInterface` + `FeedRegistry` — pulls fresh ranges from Google, Bing, OpenAI, Anthropic, Apple, Perplexity, Cloudflare (**experimental**, cron-driven) |
+| AI agents mimicking humans | `AgenticBehaviorDetector` — detects think-then-fetch bursts, non-linear navigation, precision targeting |
+
+All three are **opt-in** and **off by default** — Bad Behaviour 3.0 matches 2.x behavior out of the box.
 
 ## How it Works
 
