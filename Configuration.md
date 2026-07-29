@@ -2,7 +2,7 @@
 
 > **Copy `config/bb_config.example.php` → `config/bb_config.php` and customize.**
 >
-> Starting with 3.0, configuration is a typed PHP array. The old INI/`settings.ini` format from 2.x is no longer supported. See [Migration.md](Migration.md) for conversion.
+> Starting with 3.0, configuration is a typed PHP array. The old INI/`settings.ini` format from 2.x is no longer supported. See [Migration](Migration) for conversion.
 
 ---
 
@@ -762,7 +762,7 @@ for i in {1..65}; do curl -s -o /dev/null -w "%{http_code}\n" /; done | sort | u
 
 ## Migration from 2.x
 
-The 2.x INI format (`settings.ini`) is replaced by `bb_config.php`. See [Migration.md](Migration.md) for the full conversion guide.
+The 2.x INI format (`settings.ini`) is replaced by `bb_config.php`. See [Migration](Migration) for the full conversion guide.
 
 **Quick conversion example:**
 
