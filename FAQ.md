@@ -38,7 +38,7 @@ A: By default, Bad Behaviour 3.0 challenges unverified AI crawlers (GPTBot, Clau
 
 Verified AI crawlers (those that pass DNS/IP verification) not in the allow list will receive a challenge by default, or be blocked if `'strict' => true`.
 
-To enable dynamic IP ranges from official AI provider feeds (so the bot registry stays current), see [Configuration → enable_dynamic_ip_ranges](../Configuration.md#enabler_dynamic_ip_ranges-experimental).
+To enable dynamic IP ranges from official AI provider feeds (so the bot registry stays current), see [Configuration → enable_dynamic_ip_ranges](./Configuration.md#enabler_dynamic_ip_ranges-experimental).
 
 ## Q: How can I audit/log permitted bots without blocking them?
 
