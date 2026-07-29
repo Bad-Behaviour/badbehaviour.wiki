@@ -2,6 +2,8 @@
 
 Choose the platform you are using for specific installation instructions.
 
+> **Tip:** If you're new to Bad Behaviour 3.0, start with the [[Configuration|Configuration]] → **Default profile** — it matches 2.x behavior exactly. After 1–2 weeks of monitoring, graduate to **Medium** by enabling the new detectors one at a time.
+
 ## Modern Installation via Composer (Recommended)
 
 For modern frameworks (Laravel, Symfony, modern MediaWiki, custom PHP apps), Bad Behaviour 3.0 is completely Composer-ready.
@@ -19,13 +21,16 @@ composer require badbehaviour/badbehaviour
 require 'vendor/autoload.php';
 
 use BadBehaviour\Core\BadBehaviour;
-use BadBehaviour\Core\Adapter\GenericAdapter;
+use BadBehaviour\Adapter\GenericAdapter;
 use BadBehaviour\Configuration;
 
 $custom = [
     'strict' => true,
-    'allowed_ai_crawlers' => ['GPTBot', 'ClaudeBot'],
-    'block_unverified_ai' => true,
+    'ai_crawlers' => [
+        'allowed'          => ['GPTBot', 'ClaudeBot'],
+        'block_unverified' => true,
+        'strict'           => false,
+    ],
 ];
 
 $adapter = new GenericAdapter();
@@ -43,11 +48,13 @@ if (!$result->is_allowed()) {
 require "$IP/vendor/autoload.php";
 
 use BadBehaviour\Core\BadBehaviour;
-use BadBehaviour\Core\Adapter\MediaWikiAdapter;
+use BadBehaviour\Adapter\MediaWikiAdapter;
+use BadBehaviour\Configuration;
 
 $db = wfGetDB(DB_MASTER);
 $adapter = new MediaWikiAdapter($db, $wgDBprefix, $wgEmergencyContact, $wgScript);
-$bb = new BadBehaviour($adapter);
+$config = Configuration::from_array([], $adapter);
+$bb = new BadBehaviour($config);
 $bb->run();
 ```
 
@@ -56,13 +63,14 @@ $bb->run();
 require 'vendor/autoload.php';
 
 use BadBehaviour\Core\BadBehaviour;
-use BadBehaviour\Core\Adapter\WackoWikiAdapter;
+use BadBehaviour\Adapter\WackoWikiAdapter;
 
 $adapter = new WackoWikiAdapter($db);
-$bb = new BadBehaviour($adapter);
+$bb = BadBehaviour::withAdapter($adapter);
 
-if (!$bb->run()->is_allowed()) {
-    exit;
+$result = $bb->run();
+if (!$result->is_allowed()) {
+    $bb->handle_result($result);
 }
 ```
 
@@ -85,6 +93,15 @@ if (!\BadBehaviour\Bootstrap::check(['strict' => true])) {
 }
 ```
 
+### 3. Create your configuration
+
+```bash
+cp config/bb_config.example.php config/bb_config.php
+# Edit config/bb_config.php — start with the Default profile
+```
+
+See [[Configuration|Configuration]] for full profile configs.
+
 ---
 
 ## Legacy Drop-In Installation
@@ -96,3 +113,5 @@ If you maintain an existing site and simply wish to upgrade from 2.x without ref
    * MediaWiki: `include( './extensions/Bad-Behaviour/bad-behaviour-mediawiki.php' );`
    * Generic: `require_once 'bad-behaviour-generic.php';`
    * WackoWiki: `require_once 'bad-behaviour-wackowiki.php';`
+
+> **Note**: The legacy 2.x `settings.ini` format is no longer supported. If you have one, see [[Migration|Migration]] for the conversion to `bb_config.php`.
