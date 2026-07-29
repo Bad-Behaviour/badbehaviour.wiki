@@ -12,10 +12,10 @@ If you have an existing 2.x installation:
 
 1. **Backup** `settings.ini` (or `bb_settings.conf`) and your database
 2. **Run composer update** (or replace `badbehaviour/` directory)
-3. **Run the database migration** (see repo `MIGRATION.md` for MySQL/SQLite SQL)
-4. **Create `config/bb_config.php`** from the [Default configuration profile](./Configuration.md#configuration-profiles-recommended-starting-point) — translate your old INI keys per the [conversion table](https://github.com/Bad-Behaviour/badbehaviour/blob/master/docs/UPGRADE.md#breaking-changes) below
+3. **Run the database migration** (see repo `UPGRADE.md` for MySQL/SQLite SQL)
+4. **Create `config/bb_config.php`** from the [Default configuration profile](./Configuration#configuration-profiles-recommended-starting-point) — translate your old INI keys per the [conversion table](https://github.com/Bad-Behaviour/badbehaviour/blob/master/docs/UPGRADE.md#breaking-changes) below
 5. **Test** — the new defaults match 2.x behavior exactly, so most sites need no further changes
-6. **Deploy** — monitor for one week, then graduate to [Medium profile](./Configuration.md#profile-medium-production-grade-monitored) by enabling new detectors one at a time
+6. **Deploy** — monitor for one week, then graduate to [Medium profile](./Configuration#profile-medium-production-grade-monitored) by enabling new detectors one at a time
 
 ---
 
@@ -42,7 +42,7 @@ return [
 ];
 ```
 
-See [Configuration](./Configuration.md#migration-from-2x) for the full conversion table.
+See [Configuration](./Configuration#migration-from-2x) for the full conversion table.
 
 ### 2. Entry Points
 
@@ -75,10 +75,10 @@ Catches spoofed UAs from Chromium 89+ browsers via `Sec-CH-UA` cross-check.
 Detects AI agents (Brave Leo, ChatGPT operator, etc.) that mimic human browsing.
 
 ### Dynamic IP Range Feeds (NEW, experimental)
-Cron-driven fetches from Google, Bing, OpenAI, Anthropic, Apple, Perplexity, Cloudflare. Known issues: caching boundaries, cold-start latency. See [Configuration](./Configuration.md#enabler_dynamic_ip_ranges-experimental).
+Cron-driven fetches from Google, Bing, OpenAI, Anthropic, Apple, Perplexity, Cloudflare. Known issues: caching boundaries, cold-start latency. See [Configuration](./Configuration#enabler_dynamic_ip_ranges-experimental).
 
 ### Custom Rules `action: 'log'`
-Audit permitted bots/search engines without changing their behavior. See [Configuration → Custom Rules](./Configuration.md#custom-rules-custom_rules).
+Audit permitted bots/search engines without changing their behavior. See [Configuration → Custom Rules](./Configuration#custom-rules-custom_rules).
 
 ### Block Page Customization
 `show_contact_info` and `show_detailed_block_page` flags.
@@ -96,7 +96,7 @@ JSON-ready semantic result codes for SIEM integration.
 | FP risk | 🟢 Minimal | 🟡 Low | 🔴 High |
 | New 3.0 features | All off | Gradual rollout per week | All on |
 
-See [Configuration → Configuration Profiles](./Configuration.md#configuration-profiles-recommended-starting-point) for full profiles with configs and compatibility matrix.
+See [Configuration → Configuration Profiles](./Configuration#configuration-profiles-recommended-starting-point) for full profiles with configs and compatibility matrix.
 
 ---
 
