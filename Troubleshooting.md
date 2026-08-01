@@ -390,7 +390,181 @@ For **WackoWiki** specifically, the schema includes multiple indexes and tables 
 A: Common causes and fixes, in order of impact:
 
 1. **`verbose` is on.** Set `'verbose' => false` — verbose logs every request to the DB.
+
 2. **Static extensions not skipping.** Verify:
    ```php
    'performance' => [
-       'skip_extensions' => ['css','js','png','jpg','jpeg','gif','ico','svg','woff','woff2','ttf','eot','
+       'skip_extensions' => ['css','js','png','jpg','jpeg','gif','ico','svg','woff','woff2','ttf','eot','webp','avif','map','txt'],
+       'skip_paths'      => ['/static/','/assets/','/media/','/images/','/css/','/js/','/fonts/','/dist/','/build/','/vendor/','/node_modules/'],
+   ],
+   ```
+   See [Configuration → Performance](./Configuration#performance-performance).
+
+3. **Static path skip not matching your CMS.** Most CMS apps serve assets from non-standard paths. Add them:
+   ```php
+   // WordPress
+   'skip_paths' => ['/wp-content/', '/wp-includes/', '/themes/', '/plugins/'],
+
+   // MediaWiki
+   'skip_paths' => ['/resources/', '/skins/', '/extensions/'],
+
+   // WackoWiki
+   'skip_paths' => ['/css/', '/js/', '/img/', '/files/'],
+   ```
+   Verify by enabling `'verbose' => true` temporarily and grepping your log for missed asset paths.
+
+4. **`logging` writing synchronously.** Every log is a database `INSERT`. On high-traffic sites, this dominates latency. Two options:
+   - **Async logging** (preferred): buffer and flush in `register_shutdown_function()` — see [Performance → Async logging](#async-logging) below.
+   - **Reduce log volume**: `'verbose' => false` already logs only blocks/challenges, not allowed traffic.
+
+5. **DNS verification slow on cold cache.** If `verify_dns` triggers during request, it can add 50–200ms. Bad Behaviour schedules DNS via `register_shutdown_function()` so it doesn't block request latency — but if many unverified bots hit simultaneously, the cache fills up slowly. Check:
+   ```bash
+   ls -la /tmp/badbehaviour_cache/bad_behaviour/bb_dns_verify_*  # GenericAdapter / WackoWiki
+   ```
+   First-time cost only — every subsequent request from the same IP is a cache hit (~5 μs).
+
+6. **Bad `reverse_proxy` config.** If `enabled = true` but `addresses[]` is wrong or empty, `HeaderUtil::get_real_ip()` iterates all `X-Forwarded-For` entries and does CIDR matching on each — wasted work on every request. Either set it correctly, or disable:
+   ```php
+   'reverse_proxy' => ['enabled' => false],
+   ```
+
+7. **File cache on slow disk (NFS, network-attached storage).** Counter increments (rate limits, head probes, asset counters) are one `file_put_contents()` per matching request. On NFS this can be 5–50ms. Switch to:
+   - **APCu** (single-server): `ini_set('apc.enabled', 1)` + custom `CacheInterface` impl
+   - **Redis** (multi-server): `RedisCache` adapter
+   - **Memcached** (multi-server): `MemcachedCache` adapter
+
+8. **`GeoIP` enabled.** MaxMind GeoIP2 lookups are ~1–5ms per request even from local DB. If you don't actually need GeoIP blocking, disable:
+   ```php
+   'geoip' => ['enabled' => false],
+   ```
+
+9. **`dnsbl_enabled` with many lists.** Each DNSBL query is ~50–200ms (real DNS round-trip). With 3 lists enabled, expect 150–600ms per request. Either:
+   - Reduce lists to the most important one (`zen.spamhaus.org` catches most)
+   - Disable and rely on http:BL (single lookup):
+     ```php
+     'dnsbl' => ['enabled' => false],
+     ```
+
+10. **No OPcache, no JIT.** Run `php -i | grep opcache` to verify. Phase 1 optimizations assume OPcache + JIT enabled. Without them, expect 2–3× the benchmark numbers.
+
+## Async logging
+
+The default `log_request()` is synchronous: it blocks the request until the DB `INSERT` completes. On high-traffic sites, this adds 1–5ms per request and adds DB load.
+
+Two approaches:
+
+**Option A: Buffer and flush in shutdown (recommended for single-server)**
+
+Implement in your custom adapter:
+
+```php
+public function log_request(RequestPackage $package, Result $result): void
+{
+    // Capture but don't write immediately
+    $GLOBALS['bb_log_buffer'][] = [$package, $result];
+
+    register_shutdown_function(function () use ($package, $result) {
+        // Flush at end of request — response already sent
+        if (!empty($GLOBALS['bb_log_buffer'])) {
+            $this->flush_log_buffer();
+        }
+    });
+}
+
+private function flush_log_buffer(): void
+{
+    $this->db->beginTransaction();
+    foreach ($GLOBALS['bb_log_buffer'] as [$package, $result]) {
+        $this->do_insert($package, $result);
+    }
+    $this->db->commit();
+    $GLOBALS['bb_log_buffer'] = [];
+}
+```
+
+**Option B: Push to a queue (Redis/SQS/Kafka) — recommended for multi-server**
+
+```php
+public function log_request(RequestPackage $package, Result $result): void
+{
+    $payload = json_encode([
+        'ip'   => $package->ip,
+        'ua'   => $package->user_agent,
+        'uri'  => $package->request_uri,
+        'code' => $result->code->value,
+        'time' => time(),
+    ]);
+
+    // LPUSH is O(1), never blocks
+    $this->redis->lPush('bb_log_queue', $payload);
+}
+```
+
+A separate worker drains the queue and writes to DB. Decouples web request latency from logging I/O entirely.
+
+## Measuring performance
+
+Use the shipped benchmark to establish a baseline:
+
+```bash
+php badbehaviour/tests/benchmark.php
+```
+
+Expected output:
+
+```
+Static CSS (fast path)                    0.0240 ms/req  (  120.32 ms total, 5000 iters)
+Browser HTML page                          2.8000 ms/req  ( 2800.00 ms total, 1000 iters)
+AJAX POST (JSON)                          3.2000 ms/req  ( 3200.00 ms total, 1000 iters)
+Googlebot (valid IP)                      1.5000 ms/req  ( 1500.00 ms total, 1000 iters)
+Empty UA (fast path)                       0.0150 ms/req  (   15.00 ms total, 1000 iters)
+```
+
+Key budgets (after Phase 1 optimizations):
+
+| Request type | Budget | If exceeded... |
+|---|---|---|
+| Static CSS/JS/images | < 0.1 ms | Check `skip_extensions` / `skip_paths` |
+| Empty UA | < 0.1 ms | Should never hit detector stack |
+| Legitimate browser | < 5 ms | Check logging, GeoIP, fingerprinting |
+| Known bot (verified IP) | < 3 ms | Check DNS cache, IP range match |
+| Unverified bot | < 10 ms | DNS verification scheduled, not blocking |
+
+## Per-detector cost breakdown
+
+Worst-case latency per detector on a single PHP-FPM worker (8-core, 3GHz):
+
+| Detector | Cost | When |
+|---|---|---|
+| Static skip | ~2 μs | Always (fast path #1) |
+| Empty UA check | ~1 μs | Always (fast path #2) |
+| Whitelist | ~5–50 μs | Always (CIDR + string match) |
+| Cloud fast path | ~2 μs | Always (~100 ranges, binary CIDR) |
+| Bot UA match | ~50–200 μs | Always (`Registry::find_by_ua` iterates 80+ bots) |
+| Bot DNS verification | **0 μs** (async) | Scheduled via `register_shutdown_function` |
+| Head request detection | ~20 μs | Only HEAD requests |
+| Asset scraping detection | ~30 μs | Only asset requests |
+| Client hints validation | ~100 μs | Only Chromium 89+ UAs |
+| Behavioral | ~200 μs | All requests (cached profiles) |
+| Blacklist | ~1 ms | All requests (regex on URI/body) |
+| Agentic | ~50 μs | Only with session cookies |
+| Fingerprint | ~5 μs | Only if JA3 forwarded + `enable_fingerprinting` |
+| Rate limit | ~10–100 μs | All requests (counter increment) |
+| DNSBL | ~50–200 ms (per list) | Only if `dnsbl_enabled` (skipped by default) |
+| GeoIP | ~1–5 ms | Only if `geoip_enabled` |
+
+Most of the heavy work (DNS, DNSBL, GeoIP) is **off by default** and only runs when explicitly enabled.
+
+## When you can't reduce latency further
+
+If you've optimized the config and you're still over budget:
+
+1. **Move to OPcache + PHP 8.3+** — ~30–50% reduction across the board.
+2. **Use SAPI-level preloading** (PHP 8.4+) — classes load once per worker.
+3. **Use FPM + OPcache + JIT** (`opcache.jit_buffer_size=64M`).
+4. **Replace file cache with APCu** (single-server) or Redis (multi-server).
+5. **Disable logging for static resources**: if `skip_extensions`/`skip_paths` are correct, the static-skip fast path already prevents this — but verify with `verbose => true` and check logs.
+
+For architectural-level changes (e.g., splitting Bad Behaviour into a separate service, embedding in nginx via OpenResty), see [Writing a Custom Adapter → Performance Tuning](./Writing-a-Custom-Adapter#performance-tuning).
+
+---
