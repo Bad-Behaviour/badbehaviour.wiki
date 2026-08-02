@@ -406,3 +406,4 @@ BotCategory::MALICIOUS->default_action_hint();            // "block"
 - [Dynamic IP Range Feeds](Dynamic-IP-Range-Feeds) — keeping ranges fresh via cron
 - [Writing a Custom Adapter](Writing-a-Custom-Adapter) — extending the registry for your platform
 - [Understanding Error Codes](Understanding-Error-Codes) — what `ResultCode::BLOCKED_BOT` etc. mean
+- [Becoming a Verified Bot](Becoming-a-Verified-Bot)
