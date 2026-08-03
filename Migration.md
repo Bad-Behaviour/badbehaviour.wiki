@@ -16,6 +16,7 @@ If you have an existing 2.x installation:
 4. **Create `config/bb_config.php`** from the [Default configuration profile](./Configuration#configuration-profiles-recommended-starting-point) — translate your old INI keys per the [conversion table](https://github.com/Bad-Behaviour/badbehaviour/blob/master/docs/UPGRADE.md#breaking-changes) below
 5. **Test** — the new defaults match 2.x behavior exactly, so most sites need no further changes
 6. **Deploy** — monitor for one week, then graduate to [Medium profile](./Configuration#profile-medium-production-grade-monitored) by enabling new detectors one at a time
+7. **(Optional) Drop `config/bb_registry.php`** to pick a smaller preset (`minimal`), exclude categories (e.g. `seo_crawler`), drop specific bots (`petal`), or add internal bots via `additions`. See [Custom Registries](./Custom-Registries). Skip this step if the shipped full registry works for you.
 
 ---
 
@@ -64,6 +65,9 @@ New columns required: `bot_category`, `ja3`, `h2_hash`, `header_order_hash`, `as
 ---
 
 ## What's New
+
+### Pluggable Bot Registry
+The static `Registry` class is replaced with a proper `RegistryInterface` hierarchy. Operators can now drop a `config/bb_registry.php` to pick a preset (`full` / `minimal` / `verified-only` / `no-ai` / `no-seo` / `eu-only` / `human-only` / `custom`), exclude categories, drop specific bots, or add custom bots without touching code. See [Custom Registries](./Custom-Registries). The shipped `DefaultRegistry` still ships ~100 bots across 11 populated categories — fully backward-compatible with previous 3.0 deployments that didn't have a `bb_registry.php`.
 
 ### AI Crawler Control
 Verified IP+DNS check for GPTBot, ClaudeBot, Google-Extended, PerplexityBot, etc.
