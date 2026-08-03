@@ -876,135 +876,175 @@ if (!$result->is_allowed()) $bb->handle_result($result);
 
 ---
 
-## Pattern 4: Custom Registry Subclass with Platform-Specific Bots
+## Pattern 4: Custom Registry with Platform-Specific Bots
 
-**Use when**: Your platform has bots that aren't in the shipped registry (e.g., a private search engine, an internal monitoring tool), and you want them counted in `bot_category` metadata, logged with their category, and matched via the standard pipeline.
+**Use when**: your platform has bots that aren't in the shipped registry (e.g., a private search engine, an internal monitoring tool), and you want them counted in bot-category stats, logged with their `bot_category` metadata, and matched via the standard pipeline.
 
-### Step 1: Subclass `Registry`
+The shipped `RegistryInterface` contract (`src/Bot/Registry/RegistryInterface.php`) is the seam. The shipped implementations compose freely — for most use cases, you don't subclass anything, you compose built-in registries.
+
+### Step 1: Define your custom bots as `BotDefinition`s
 
 ```php
 <?php
-namespace YourApp\Bot;
 
-use BadBehaviour\Bot\Registry as BaseRegistry;
 use BadBehaviour\Bot\BotDefinition;
 use BadBehaviour\Bot\BotCategory;
 use BadBehaviour\Bot\BotAction;
 
-class CustomRegistry extends BaseRegistry
-{
-    /**
-     * Add your platform-specific bots to an existing category,
-     * or override the category method to inject a new sub-category.
-     */
-    public static function search_engines(): array
-    {
-        return array_merge(parent::search_engines(), [
-            'your_private_search' => new BotDefinition(
-                id: 'your_private_search',
-                name: 'YourSite Internal Search Crawler',
-                user_agent_patterns: ['YourSiteBot', 'YSBot'],
-                host_patterns: ['search.yoursite.com'],
-                ip_ranges: ['10.0.0.0/8'],   // Internal network — only used internally
-                verify_dns: true,
-                dns_suffix: 'search.yoursite.com',
-                category: BotCategory::SEARCH_ENGINE,
-                robots_txt_token: 'YourSiteBot',
-                default_action: BotAction::ALLOW,
-            ),
-        ]);
-    }
+$myBots = [
+    'your_private_search' => new BotDefinition(
+        id: 'your_private_search',
+        name: 'YourSite Internal Search Crawler',
+        user_agent_patterns: ['YourSiteBot', 'YSBot'],
+        host_patterns: ['search.yoursite.com'],
+        ip_ranges: ['10.0.0.0/8'],                // Internal network — only used internally
+        verify_dns: true,
+        dns_suffix: 'search.yoursite.com',
+        category: BotCategory::SEARCH_ENGINE,
+        robots_txt_token: 'YourSiteBot',
+        default_action: BotAction::ALLOW,
+    ),
 
-    public static function monitoring(): array
-    {
-        return array_merge(parent::monitoring(), [
-            'internal_uptime_checker' => new BotDefinition(
-                id: 'internal_uptime_checker',
-                name: 'YourSite Internal Uptime Monitor',
-                user_agent_patterns: ['YoursiteMonitor/1.0', 'YSM/1.0'],
-                host_patterns: ['monitor.yoursite.com'],
-                ip_ranges: [],
-                verify_dns: false,
-                category: BotCategory::MONITORING,
-                default_action: BotAction::ALLOW,
-            ),
-        ]);
-    }
-}
+    'internal_uptime_checker' => new BotDefinition(
+        id: 'internal_uptime_checker',
+        name: 'YourSite Internal Uptime Monitor',
+        user_agent_patterns: ['YoursiteMonitor/1.0', 'YSM/1.0'],
+        host_patterns: ['monitor.yoursite.com'],
+        ip_ranges: [],
+        verify_dns: false,
+        category: BotCategory::MONITORING,
+        default_action: BotAction::ALLOW,
+    ),
+];
 ```
 
-### Step 2: Use your custom registry via a factory
+### Step 2: Build a `RegistryInterface` using shipped implementations
 
-The `Registry` class uses static methods, so subclassing works automatically as long as PHP finds your class first. The trick is ensuring the autoloader resolves `BadBehaviour\Bot\Registry` to **your** class instead of the shipped one.
-
-Three approaches:
-
-**Approach A: Composer's `classmap` (eager)**
-
-In your `composer.json`:
-
-```json
-{
-    "autoload": {
-        "classmap": ["src/YourApp/Bot/CustomRegistry.php"]
-    }
-}
-```
-
-Then run `composer dump-autoload`. Composer's classmap takes precedence over PSR-4, so `BadBehaviour\Bot\Registry` will resolve to your subclass **only if the classmap entry is for the same FQN**. This means you'd need to either:
-
-1. Use a different FQN: `\YourApp\Bot\CustomRegistry extends \BadBehaviour\Bot\Registry`, then alias it.
-2. Modify the shipped file directly (not recommended — won't survive updates).
-
-**Approach B: Override at runtime (recommended)**
-
-In your bootstrap, before instantiating `BadBehaviour`:
+Pick the composition that fits your needs:
 
 ```php
 <?php
-require 'vendor/autoload.php';
 
-// Subclass the Registry
-class_alias(\YourApp\Bot\CustomRegistry::class, \BadBehaviour\Bot\Registry::class);
+use BadBehaviour\Bot\Registry\DefaultRegistry;
+use BadBehaviour\Bot\Registry\InMemoryRegistry;
+use BadBehaviour\Bot\Registry\MergedRegistry;
+use BadBehaviour\Bot\Registry\FilteredRegistry;
+use BadBehaviour\Bot\Registry\CustomRegistry;
 
-// Now BadBehaviour uses your custom registry
-$bb = BadBehaviour::withAdapter($adapter);
+// (a) Default registry + custom additions (last-wins on ID collision)
+$registry = new MergedRegistry([
+    new DefaultRegistry(),
+    new InMemoryRegistry($myBots),
+]);
+
+// (b) Default registry minus a category, plus custom additions
+$registry = new MergedRegistry([
+    new FilteredRegistry(new DefaultRegistry(), exclude_categories: ['seo_crawler']),
+    new InMemoryRegistry($myBots),
+]);
+
+// (c) ONLY your custom bots (no shipped defaults)
+$registry = new InMemoryRegistry($myBots);
+
+// (d) Config-array driven (validates each entry, logs errors)
+$registry = new CustomRegistry([
+    'your_private_search' => [
+        'name'                => 'YourSite Internal Search Crawler',
+        'user_agent_patterns' => ['YourSiteBot', 'YSBot'],
+        'host_patterns'       => ['search.yoursite.com'],
+        'ip_ranges'           => ['10.0.0.0/8'],
+        'verify_dns'          => true,
+        'dns_suffix'          => 'search.yoursite.com',
+        'category'            => 'search_engine',     // string, mapped to BotCategory
+        'robots_txt_token'    => 'YourSiteBot',
+        'default_action'      => 'allow',
+        'description'         => 'Internal search indexer',
+    ],
+]);
 ```
 
-**Approach C: Replace via reflection (use with care)**
+### Step 3: Inject the registry into `BadBehaviour`
 
 ```php
-$original = \BadBehaviour\Bot\Registry::class;
-// ... not really practical since static methods can't be cleanly replaced
+use BadBehaviour\Adapter\GenericAdapter;
+use BadBehaviour\Configuration;
+use BadBehaviour\Core\BadBehaviour;
+
+$adapter = new GenericAdapter();
+$config  = Configuration::from_array([], $adapter);
+$bb      = new BadBehaviour($config, $registry);
+
+// Or swap the registry on an existing instance
+$bb = $bb->with_registry($new_registry);
 ```
 
-**Approach B is the cleanest.** Use `class_alias()` to make `BadBehaviour\Bot\Registry` resolve to your subclass.
+The `BotDetector` reads `cloud_infrastructure()`, `find_by_ua()`, `find_by_tokens()`, `get()`, `all()`, and the per-category accessors from your injected registry. **Nothing else changes.**
 
-### Step 3: Verify your custom bot is detected
+### Step 4: Verify your custom bots are detected
 
 ```bash
 php -r "
 require 'vendor/autoload.php';
-class_alias(\YourApp\Bot\CustomRegistry::class, \BadBehaviour\Bot\Registry::class);
+\$registry = new BadBehaviour\Bot\Registry\MergedRegistry([
+    new BadBehaviour\Bot\Registry\DefaultRegistry(),
+    new BadBehaviour\Bot\Registry\InMemoryRegistry([
+        'your_private_search' => new BadBehaviour\Bot\BotDefinition(
+            id: 'your_private_search',
+            name: 'YourSite Internal Search',
+            user_agent_patterns: ['YourSiteBot'],
+            category: BadBehaviour\Bot\BotCategory::SEARCH_ENGINE,
+            default_action: BadBehaviour\Bot\BotAction::ALLOW,
+        ),
+    ]),
+]);
 
-\$bots = \BadBehaviour\Bot\Registry::all();
+\$bots = \$registry->all();
 \$custom = \$bots['your_private_search'] ?? null;
 echo \$custom ? 'FOUND: ' . \$custom->name : 'MISSING' . PHP_EOL;
 
-// Verify UA matching
-\$matches = \BadBehaviour\Bot\Registry::find_by_ua('YourSiteBot/2.0');
+\$matches = \$registry->find_by_ua('YourSiteBot/2.0');
 print_r(\$matches);
 "
 ```
 
-Expected: `FOUND: YourSite Internal Search Crawler`, and `find_by_ua('YourSiteBot/2.0')` returns `['your_private_search']`.
+Expected: `FOUND: YourSite Internal Search`, and `find_by_ua('YourSiteBot/2.0')` returns `['your_private_search']`.
+
+### Configuration-driven approach (recommended for ops-managed bots)
+
+If you'd rather let ops add bots in `config/bb_registry.php` than ship code changes, use the same schema as the shipped config file. See [Custom Registries](./Custom-Registries) for the full reference — but the short version:
+
+```php
+<?php
+// config/bb_registry.php
+return [
+    'preset'    => 'full',
+    'additions' => [
+        'your_private_search' => [
+            'name'                => 'YourSite Internal Search Crawler',
+            'user_agent_patterns' => ['YourSiteBot', 'YSBot'],
+            'host_patterns'       => ['search.yoursite.com'],
+            'ip_ranges'           => ['10.0.0.0/8'],
+            'verify_dns'          => true,
+            'dns_suffix'          => 'search.yoursite.com',
+            'category'            => 'search_engine',
+            'robots_txt_token'    => 'YourSiteBot',
+            'default_action'      => 'allow',
+            'description'         => 'Internal search indexer',
+        ],
+    ],
+];
+```
+
+No code changes required — `RegistryFactory::from_file()` builds the registry, and `BotDetector` uses it automatically.
 
 ### Trade-offs
 
-- ✅ Custom bots appear in `Registry::all()`, get logged with `bot_category`, counted in stats
-- ✅ Inherits all shipped bots — no need to copy
-- ❌ `class_alias()` happens at autoload time — needs to be in your bootstrap
-- ❌ Adding new shipped bots in future Bad Behaviour releases won't automatically appear unless you also update your override
+- ✅ Custom bots appear in `$registry->all()`, get logged with `bot_category`, counted in stats
+- ✅ Inherits all shipped bots by default — no copying
+- ✅ Composable: swap in `FilteredRegistry`, `MergedRegistry`, etc. at any layer
+- ✅ Can be configured via `config/bb_registry.php` with no code changes
+- ✅ `BotDetector::is_cloud_infrastructure_ip()` reads from your registry too — if you use `human-only` or `custom` preset, you must keep cloud-infrastructure bots in your additions
+- ❌ If you subclass `DefaultRegistry` and add a method, the build-step `BadBehaviour::__construct(..., null)` won't see your additions — prefer `MergedRegistry([DefaultRegistry, InMemoryRegistry(...)])` over subclassing
 
 ---
 
@@ -1546,32 +1586,42 @@ See [Understanding Error Codes → Migration Reference](./Understanding-Error-Co
 
 ## Common Pitfalls
 
-### Pitfall 1: Forgetting to call `parent::` in Registry subclass
+### Pitfall 1: Subclassing `DefaultRegistry` instead of composing
 
 ```php
-// WRONG — overwrites shipped bots
-public static function search_engines(): array
+// RISKY — must override EVERY per-category method to add bots
+class MyRegistry extends \BadBehaviour\Bot\Registry\DefaultRegistry
 {
-    return ['my_custom_bot' => /* ... */];
+    public function search_engines(): array
+    {
+        return array_merge(parent::search_engines(), ['my_bot' => /* ... */]);
+    }
+    // ... must also override ai_crawlers(), social_crawlers(), etc. for completeness
 }
 
-// RIGHT — adds to shipped bots
-public static function search_engines(): array
-{
-    return array_merge(parent::search_engines(), ['my_custom_bot' => /* ... */]);
-}
+// SAFE — compose, don't subclass
+$registry = new \BadBehaviour\Bot\Registry\MergedRegistry([
+    new \BadBehaviour\Bot\Registry\DefaultRegistry(),
+    new \BadBehaviour\Bot\Registry\InMemoryRegistry(['my_bot' => /* ... */]),
+]);
 ```
 
-### Pitfall 2: `class_alias()` after `BadBehaviour` is instantiated
+`MergedRegistry` walks each source registry and merges their per-category results, with later registries taking priority on ID collision. You only need to override the per-category methods you're augmenting — and you only need to do it on a subclass if you have a reason to ship your own registry class (e.g. distributed as a separate library).
+
+### Pitfall 2: Loading the registry too late
 
 ```php
-// WRONG
-$bb = new BadBehaviour($config);  // uses shipped Registry
-class_alias(CustomRegistry::class, \BadBehaviour\Bot\Registry::class);  // too late
+// RISKY — BadBehaviour constructed before registry is wired
+$bb = new BadBehaviour($config);                  // loads DefaultRegistry (or config)
+$registry = new MergedRegistry([/* ... */]);     // too late
+$bb->run();                                       // uses the original registry
 
-// RIGHT
-class_alias(CustomRegistry::class, \BadBehaviour\Bot\Registry::class);  // first
-$bb = new BadBehaviour($config);  // now uses custom Registry
+// SAFE — construct with explicit registry, or use with_registry()
+$registry = new MergedRegistry([/* ... */]);
+$bb = new BadBehaviour($config, $registry);
+
+// Or swap mid-flight (returns a clone with the new registry wired in)
+$bb = $bb->with_registry($new_registry);
 ```
 
 ### Pitfall 3: Using string interpolation in SQL
@@ -1651,6 +1701,37 @@ office = "203.0.113.0/24, 2001:db8::/32"
 ```
 
 Or split into two entries.
+
+### Pitfall 11: Forgetting cloud-infrastructure in custom/human-only registries
+
+```php
+// RISKY — preset 'human-only' removes ALL bots, including CDN probes
+return ['preset' => 'human-only'];
+
+// SAFE — force-include cloud probes
+return [
+    'preset' => 'human-only',
+    'additions' => [
+        'cloudflare_health' => [
+            'name'                => 'Cloudflare Health Checks',
+            'user_agent_patterns' => ['Cloudflare-Healthcheck'],
+            'category'            => 'cloud_infrastructure',
+            'ip_ranges'           => ['173.245.48.0/20', /* ... */],
+            'default_action'      => 'allow',
+        ],
+        // aws_elb_health, google_cloud_health, azure_health, fastly_health ...
+    ],
+];
+
+// OR keep cloud via include_categories if you're also adding other categories
+return [
+    'preset'             => 'human-only',
+    'include_categories' => ['cloud_infrastructure'],
+    'additions'          => [/* your other internal bots */],
+];
+```
+
+`BotDetector::is_cloud_infrastructure_ip()` reads `$registry->cloud_infrastructure()`. If that returns an empty array, the cloud fast path is a no-op — and your CDN will start marking your origin unhealthy the moment it sends the first health probe.
 
 ---
 
