@@ -10,17 +10,19 @@ Welcome to the official wiki for **Bad Behaviour 3.0**.
 
 ## What's New in 3.0?
 
-Version 3.0 is a complete rewrite — modernizing a 10+ year old codebase from procedural PHP to typed PHP 8.2+ with strict types, enums, readonly classes, and PSR-4 autoloading. It ships with a substantially expanded bot registry (~100 bots across **11 categories**), a cloud-infrastructure safety net, and an opt-in dynamic IP-range feed pipeline.
+Version 3.0 is a complete rewrite — modernizing a 10+ year old codebase from procedural PHP to typed PHP 8.2+ with strict types, enums, readonly classes, and PSR-4 autoloading. It ships with a substantially expanded bot registry (~100 bots across **11 populated categories** plus 2 reserved buckets), a cloud-infrastructure safety net, an opt-in dynamic IP-range feed pipeline, and a **pluggable bot registry system** that lets operators tailor the bot set without forking the library.
 
 ### Highlights
 
 **🚨 Zero-downtime upgrade**: All 3.0 defaults match 2.x behavior. If you do nothing beyond creating `config/bb_config.php`, your site behaves identically to 2.x — no false positives, no surprise blocks.
 
+**🧩 Pluggable bot registry**: The bot set is now an `RegistryInterface`. Drop a `config/bb_registry.php` to pick a preset (`full` / `minimal` / `verified-only` / `no-ai` / `no-seo` / `eu-only` / `human-only`), exclude categories, drop specific bots, or add your own — no code changes required. For programmatic use, compose `DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, and `EmptyRegistry` instances. See [Custom Registries](./Custom-Registries).
+
 **🛡️ Cloud-LB safety net** (always on): CDN / load balancer health probes from Cloudflare, AWS, GCP, Azure, and Fastly are **never** blocked. This is hard-coded — you cannot accidentally turn it off. If you block these probes, your CDN marks your origin as unhealthy and takes your site offline. [Read why this matters →](./FAQ#q-will-bad-behaviour-block-cloudflare--aws--gcp--fastly-health-probes-and-take-my-site-offline)
 
 **🤖 AI crawler control** (opt-in): Granular control over GPTBot, ClaudeBot, Google-Extended, PerplexityBot, Meta-ExternalAgent, Applebot-Extended, and 10+ more. Choose which AI bots to allow, challenge, or block.
 
-**📈 Expanded bot registry**: ~100 verified bots across 11 categories including 4 new ones: Feed Readers, Shopping Crawlers, Cloud Infrastructure, and Security Scanners. Each category has sensible default behavior. [See the full registry →](./Bot-Registry)
+**📈 Expanded bot registry**: ~100 verified bots across 11 populated categories including 4 new ones: Feed Readers, Shopping Crawlers, Cloud Infrastructure, and Security Scanners. Each category has sensible default behavior. [See the full registry →](./Bot-Registry)
 
 **⚡ Performance-first architecture**: Lazy-loaded detectors, multi-tier fast paths (static skip → empty UA → whitelist → cloud-LB), and an in-process cache that runs the full detection stack only when those early exits don't apply. The cloud-infrastructure check runs in ~2μs per request.
 
@@ -34,8 +36,9 @@ Version 3.0 is a complete rewrite — modernizing a 10+ year old codebase from p
 | HEAD flooding for site mapping | `HeadRequestDetector` — flags site-mapping via HEAD without Referer, per-session floods, per-IP probes (**on by default**) |
 | AI training scrapers (asset-only sessions) | `AssetScrapingDetector` — catches scrapers that hit `/img1.png, /img2.png, …` without loading HTML (**on by default**) |
 | CDN/LB health probes blocked by mistake | `BotDetector::is_cloud_infrastructure_ip()` — IP-range fast path before UA matching (**hard-coded, always on**) |
+| One-size-fits-all registry | `RegistryInterface` + presets (`full` / `minimal` / `verified-only` / `no-ai` / `no-seo` / `eu-only` / `human-only` / `custom`) + category filters + additions |
 
-The last three are **on by default** because they target clearly malicious or catastrophic-failure patterns with negligible false-positive risk. The first three are **opt-in** so you can roll them out one at a time.
+The first three are **opt-in** so you can roll them out one at a time. The middle two are **on by default** because they target clearly malicious or catastrophic-failure patterns with negligible false-positive risk. The last one is a structural change — wire a different `RegistryInterface` and the rest of the pipeline adapts.
 
 ---
 
@@ -44,14 +47,29 @@ The last three are **on by default** because they target clearly malicious or ca
 ### I'm a new user — where do I start?
 
 1. Read [Installation](./Installation) — prerequisites, composer setup, and minimal `bb_config.php`
-2. Follow the [Configuration → Default profile](./Configuration#configuration-profiles-recommended-starting-point) — matches 2.x behavior exactly
-3. After 1–2 weeks of monitoring, graduate to [Medium profile](./Configuration#profile-medium-production-grade-monitored) by enabling one new detector per week
+2. Follow [Configuration → Default profile](./Configuration#configuration-profiles-recommended-starting-point) — matches 2.x behavior exactly
+3. (Optional) Customise the bot set with `config/bb_registry.php` — start with `preset: 'minimal'` and add bots you care about. See [Custom Registries](./Custom-Registries).
+4. After 1–2 weeks of monitoring, graduate to [Medium profile](./Configuration#profile-medium-production-grade-monitored) by enabling one new detector per week
 
 ### I'm behind Cloudflare / AWS / GCP / Fastly — what MUST I read?
 
 1. [Cloud Infrastructure Safety](./Configuration#cloud-infrastructure-safety--read-this-if-youre-behind-a-cdn) — **before deploying**
 2. [FAQ → Cloudflare/AWS/GCP/Fastly health probes](./FAQ#q-will-bad-behaviour-block-cloudflare--aws--gcp--fastly-health-probes-and-take-my-site-offline)
 3. [Dynamic IP Range Feeds](./Dynamic-IP-Range-Feeds) — keep CDN ranges current
+
+### I want to drop a category of bots (e.g. no SEO crawlers)
+
+Drop a `config/bb_registry.php` next to your `bb_config.php`:
+
+```php
+return [
+    'preset'             => 'full',
+    'exclude_categories' => ['seo_crawler'],
+    'include_categories' => ['cloud_infrastructure'], // safety net
+];
+```
+
+See [Custom Registries](./Custom-Registries) for presets, filters, additions, and multi-tenant patterns.
 
 ### I'm migrating from 2.x
 
@@ -91,7 +109,7 @@ A request matches a profile of known malicious or spammy activity, and falls out
 
 From day one, Bad Behaviour has had two non-negotiable design requirements:
 
-1. **It must be fast.** Users will get annoyed waiting for their traffic to be screened. Especially since Bad Behaviour screens **all** requests (not just form submissions) to block email harvesters and certain malicious robots, speed is paramount. 3.0's OOP architecture further optimizes this by only loading specific screening checks when the User-Agent demands them.
+1. **It must be fast.** Users will get annoyed waiting for their traffic to be screened. Especially since Bad Behaviour screens **all** requests (not just form submissions) to block email harvesters and certain malicious robots, speed is paramount. 3.0's OOP architecture further optimizes this by only loading specific screening checks when the User-Agent demands them. The registry is lazy-indexed and only the entries relevant to the request UA are scanned.
 
 2. **It must block as few legitimate users as possible.** When one is blocked, they must be able to unblock themselves through an action simple and fast enough that they can simply hit the browser's reload button once they've completed the action. The technical support key enables this.
 
@@ -131,7 +149,7 @@ src/
 │       ├── LoggerInterface.php   # PSR-3 compatible logging
 │       └── GeoIpInterface.php    # MaxMind/ipinfo.io integration
 ├── Detection/
-│   ├── BotDetector.php           # ~100 known bots; cloud-LB fast path BEFORE UA match
+│   ├── BotDetector.php           # Pluggable registry; cloud-LB fast path BEFORE UA match
 │   ├── BlacklistDetector.php     # Malicious UA, URL attacks, form body (form-only)
 │   ├── BehavioralDetector.php    # Rate anomalies, rotating UA/IP, think time, headers
 │   ├── FingerprintDetector.php   # JA3, H2, header order (opt-in, config-only)
@@ -143,9 +161,19 @@ src/
 │   └── AssetScrapingDetector.php # asset-only sessions + sequential patterns (on by default)
 ├── Bot/
 │   ├── BotDefinition.php         # Per-bot immutable config
-│   ├── BotCategory.php           # 11-case enum with label() + default_action_hint()
+│   ├── BotCategory.php           # 13-case enum with label() + default_action_hint()
 │   ├── BotAction.php             # ALLOW / CHALLENGE / BLOCK / LOG_ONLY
-│   └── Registry.php              # ~100 bots indexed by UA fragment + token
+│   ├── RegistryInterface.php     # Public contract for any bot registry
+│   ├── RegistryFactory.php       # Builder: from_file / from_array / default
+│   ├── RegistryTokens.php        # Shared NOISE_TOKENS + MIN_TOKEN_LENGTH (DRY)
+│   └── Registry/
+│       ├── DefaultRegistry.php   # All ~100 shipped bots extracted
+│       ├── InMemoryRegistry.php  # Wrap a user-provided array
+│       ├── EmptyRegistry.php     # No-op (humans-only baseline)
+│       ├── FilteredRegistry.php  # Keep/exclude filters + category filters
+│       ├── MergedRegistry.php    # Compose multiple registries (last-wins)
+│       ├── CustomRegistry.php    # Config-array driven, with validation
+│       └── Presets.php           # full / minimal / verified-only / no-ai / no-seo / eu-only / human-only / custom
 ├── Challenge/
 │   ├── BuiltinChallenge.php      # Proof-of-work (no external deps)
 │   ├── HCaptchaChallenge.php
@@ -211,23 +239,25 @@ The first three exits (Whitelist, Static Resource, Empty UA) account for ~95% of
 
 ---
 
-## Bot Categories (11 cases)
+## Bot Categories (11 populated cases + 2 reserved)
 
 | Category | Default action | Example bots |
 |---|---|---|
-| `search_engine` | verified → allow, unverified → block | Googlebot, Bingbot, Yandex, Baidu, DuckDuckGo, Naver, Cốc Cốc, mail.ru, Petal (Huawei), Zum, Stract, Marginalia, Centrum (25+) |
-| `ai_crawler` | depends on `ai_crawlers.*` | GPTBot, ClaudeBot, Gemini, Perplexity, Meta AI, Apple, Grok, Mistral, Cohere, You.com, Amazon, Semantic Scholar, Diffbot, BrightData (16) |
-| `social_crawler` | verified → allow, unverified → log_only | Facebook, Twitter/X, LinkedIn, Discord, Slack, Telegram, Kakao, LINE, WeChat, Notion (13+) |
-| `seo_crawler` | verified → default_action, unverified → block | Ahrefs, Semrush, MJ12, Siteimprove, Botify, Oncrawl, Screaming Frog, ContentKing (12+) |
-| `archive_crawler` | verified → allow | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL (6) |
+| `search_engine` | verified → allow, unverified → block | Googlebot, Bingbot, Yandex, Baidu, DuckDuckGo, Naver, Cốc Cốc, mail.ru, Petal (Huawei), Zum, Stract, Marginalia, Centrum (26) |
+| `ai_crawler` | depends on `ai_crawlers.*` | GPTBot, ClaudeBot, Gemini, PerplexityBot, Meta-ExternalAgent, Applebot-Extended, GrokBot, MistralBot, Cohere, You.com, Amazon, Semantic Scholar, Diffbot, BrightData (default **BLOCK**) (16) |
+| `social_crawler` | verified → allow, unverified → log_only | Facebook, Twitter/X, Kakao, LINE, WeChat, Notion, … (13) |
+| `seo_crawler` | verified → default_action, unverified → block | Ahrefs, Semrush, MJ12bot, Similarweb, Seobility, Botify, Siteimprove, Lumar, Oncrawl, Screaming Frog, ContentKing (12) |
+| `archive_crawler` | verified → allow | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL, FOSSies, IABot |
 | `monitoring` | verified → allow | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse (5) |
-| **`feed_reader`** *(new)* | allow (verified-only) | Feedly, Apple News, Google News, Inoreader, Flipboard, NewsBlur (6) |
-| **`shopping_crawler`** *(new)* | allow (verified-only) | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify (5) |
-| **`cloud_infrastructure`** *(new)* | **HARD allow** | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes (5) |
-| **`security_scanner`** *(new)* | log_only | Qualys, Detectify, Rapid7, Shodan, Censys (5) |
+| `feed_reader` *(new)* | allow (verified-only) | Feedly, Apple News, Google News, Inoreader, Flipboard, NewsBlur (6) |
+| `shopping_crawler` *(new)* | allow (verified-only) | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify (5) |
+| `cloud_infrastructure` *(new)* | **HARD allow** | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes (5) |
+| `security_scanner` *(new)* | log_only | Qualys, Detectify, Rapid7, Shodan, Censys (5) |
+| `residential_proxy` *(new)* | block | Bright Data (residential proxy network) |
 | `malicious` | hard block | (no built-in entries; bucket for user rules) |
+| `unknown` | (fallback) | Anything not matched above falls through to behavioral + blacklist checks |
 
-See [Bot Registry](./Bot-Registry) for the full per-bot reference.
+The bot set is **pluggable** — pick a preset, exclude categories, drop bots, add your own via `config/bb_registry.php`. See [Bot Registry](./Bot-Registry) for the full per-bot reference and [Custom Registries](./Custom-Registries) for configuration.
 
 ---
 
@@ -239,11 +269,12 @@ If your site sits behind **Cloudflare, AWS ELB/ALB, GCP Load Balancer, Azure Fro
 
 3.0's solution has two layers:
 
-1. **Static IP ranges** ship in the registry for all five major CDNs (`cloudflare_health`, `aws_elb_health`, `google_cloud_health`, `azure_health`, `fastly_health`). These work out-of-the-box.
-
+1. **Static IP ranges** ship in the `DefaultRegistry` for all five major CDNs (`cloudflare_health`, `aws_elb_health`, `google_cloud_health`, `azure_health`, `fastly_health`). These work out-of-the-box.
 2. **`CloudIpRangeProvider`** pulls **fresh** CIDR lists from official AWS / Cloudflare / Fastly / GCP feeds when `dynamic_ip_ranges.enabled = true`. Cached 24h with a 7-day stale fallback.
 
-`BotDetector::is_cloud_infrastructure_ip()` is the **first check** in the bot pipeline. It runs **before UA matching**. Any IP matching a known cloud range short-circuits to `ALLOW` regardless of UA. **This safety net is hard-coded — you cannot accidentally turn it off**, and `cloud_infrastructure` cannot be added to `bot_categories.blocked[]`.
+`BotDetector::is_cloud_infrastructure_ip()` is the **first check** in the bot pipeline. It runs **before any UA matching**, reading `cloud_infrastructure()` from whatever `RegistryInterface` is currently in use. Any IP matching a known cloud range short-circuits to `ALLOW` regardless of UA. **This safety net is hard-coded — you cannot accidentally turn it off**, and `cloud_infrastructure` cannot be added to `bot_categories.blocked[]`.
+
+> ⚠️ If you switch to a custom registry (preset `human-only` or `custom`), you **must** still include cloud-infrastructure bots — either via `additions` or by adding them to `bots` yourself. The shipped `config/bb_registry.php` enforces this with `include_categories: ['cloud_infrastructure']`.
 
 See [Configuration → Cloud Infrastructure Safety](./Configuration#cloud-infrastructure-safety--read-this-if-youre-behind-a-cdn) for full details.
 
@@ -273,6 +304,7 @@ See [Configuration](./Configuration) for full profile configs and per-setting ra
 - **Adapter interface expanded** with new required methods (`CacheInterface` for rate limits / behavioral storage)
 - **Database schema updated** with new columns (`bot_category`, `ja3`, `header_order_hash`, `asn`, `country`, `request_time_ms`)
 - **Custom adapters** must implement new `AdapterInterface` and `CacheInterface` methods
+- **Bot registry is now pluggable** — operators can pick a preset (`full` / `minimal` / `no-ai` / …), exclude categories, or replace the registry entirely via `config/bb_registry.php` or a custom `RegistryInterface` implementation. No code changes required for the default case.
 
 > **Good news**: legacy entry points (`bad-behaviour-wackowiki.php`, etc.) work unchanged and behave exactly like 2.x. New defaults match 2.x behavior — no config changes needed for a drop-in upgrade.
 
@@ -282,8 +314,8 @@ See [Migration](./Migration) for the full upgrade guide.
 
 ## Other 3.0 Changes Worth Noting
 
-- **`BotCategory` is now an 11-case enum** (was 8): adds `FEED_READER`, `SHOPPING_CRAWLER`, `CLOUD_INFRASTRUCTURE`, `SECURITY_SCANNER`. Each case gets `label()` and `default_action_hint()` helpers.
 - **Cloud-infrastructure safety net** is hard-coded in `BotDetector::determine_action()`: `cloud_infrastructure` cannot be added to `bot_categories.blocked[]`. Trying to do so is silently ignored for safety.
+- **Pluggable registry**: `Bot\RegistryInterface` defines the contract; `DefaultRegistry`, `InMemoryRegistry`, `EmptyRegistry`, `FilteredRegistry`, `MergedRegistry`, `CustomRegistry`, and `Presets` are the shipped implementations. `RegistryFactory` builds a registry from `config/bb_registry.php`, an array, or a default.
 
 ---
 
@@ -292,6 +324,7 @@ See [Migration](./Migration) for the full upgrade guide.
 **Start here**
 - [Installation](./Installation) — prerequisites, composer setup, minimal config
 - [Configuration](./Configuration) — full settings reference + profiles
+- [Custom Registries](./Custom-Registries) — presets, filters, additions
 
 **Reference**
 - [Bot Registry](./Bot-Registry) — ~100 bots, per-bot verification details
