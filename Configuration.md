@@ -3,6 +3,8 @@
 > **Copy `config/bb_config.example.php` → `config/bb_config.php` and customize.**
 >
 > Starting with 3.0, configuration is a typed PHP array. The old INI/`settings.ini` format from 2.x is no longer supported. See [Migration](Migration) for conversion.
+>
+> **Customising the bot registry**: drop `config/bb_registry.example.php` → `config/bb_registry.php` next to `bb_config.php` to pick a preset (`full` / `minimal` / `no-ai` / …), exclude categories, drop specific bots, or add your own. See [Custom Registries](./Custom-Registries).
 
 ---
 
@@ -91,26 +93,51 @@ ls -la /var/cache/wackowiki/badbehaviour/
 
 ---
 
-## Bot Registry (80+ bots, 11 categories)
+## Bot Registry (~100 bots, 11 populated categories)
 
-The 3.0 registry ships with **~80 known bots** across **11 `BotCategory` cases**:
+The 3.0 registry ships with **~100 verified bots** across **11 populated `BotCategory` cases** (plus `MALICIOUS`, `RESIDENTIAL_PROXY`, and `UNKNOWN`). Each bot is a `BotDefinition` entry in `src/Bot/Registry/DefaultRegistry.php`, exposed through the `RegistryInterface` contract.
 
 | Category | Default action | Tunable via | Example bots |
 |---|---|---|---|
 | `search_engine` | verified → allow, unverified → block | n/a | Googlebot, Bingbot, Yandex, Baidu, DuckDuckGo, Naver, Daum, Sogou, Qihoo, ByteDance, Seznam, Mojeek, Wiby, FOSSies, coccoc, mailru, petal, zum, stract, marginalia, centrum |
-| `ai_crawler` | depends on `ai_crawlers.*` | `ai_crawlers.allowed[]`, `strict`, `block_unverified` | GPTBot, ClaudeBot, Google-Extended, PerplexityBot, Meta-ExternalAgent, Applebot-Extended, GrokBot, MistralBot, CohereBot, YouBot, amazon_ai, semantic_scholar, diffbot, brightdata (default **BLOCK**) |
+| `ai_crawler` | depends on `ai_crawlers.*` | `ai_crawlers.allowed[]`, `strict`, `block_unverified` | GPTBot, ClaudeBot, Google-Extended, PerplexityBot, Meta-ExternalAgent, Applebot-Extended, GrokBot, MistralBot, CohereBot, YouBot, amazon_ai, semantic_scholar, diffbot (default **CHALLENGE**). `brightdata` lives in `residential_proxy` and defaults to **BLOCK**. |
 | `social_crawler` | verified → allow, unverified → log_only | n/a | Facebook, Twitter, LinkedIn, Discord, Slack, Telegram, WhatsApp, Pinterest, Reddit, kakao, line, wechat, notion |
 | `seo_crawler` | verified → default, unverified → block | n/a | Ahrefs, Semrush, MJ12, DotBot, similarweb, seobility, botify, siteimprove, lumar, oncrawl, screaming_frog, contentking |
-| `archive_crawler` | verified → allow | `allowed[]` (default) | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL |
-| `monitoring` | verified → allow | `allowed[]` (default) | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse |
-| `feed_reader` *(new)* | allow (verified-only) | `allowed[]` (default) | Feedly, Inoreader, Flipboard, NewsBlur, Google News, Apple News |
-| `shopping_crawler` *(new)* | allow (verified-only) | `allowed[]` (default) | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify |
+| `archive_crawler` | verified → allow | `bot_categories.allowed[]` (default) | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL, FOSSies, IABot |
+| `monitoring` | verified → allow | `bot_categories.allowed[]` (default) | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse |
+| `feed_reader` *(new)* | allow (verified-only) | `bot_categories.allowed[]` (default) | Feedly, Inoreader, Flipboard, NewsBlur, Google News, Apple News |
+| `shopping_crawler` *(new)* | allow (verified-only) | `bot_categories.allowed[]` (default) | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify |
 | `cloud_infrastructure` *(new)* | **HARD allow — never blocked** | n/a (always allowed) | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes |
-| `security_scanner` *(new)* | log_only | `log_only[]` (default) | Qualys, Detectify, Rapid7, Shodan, Censys |
-| `malicious` | hard block | `blocked[]` (default) | Known-bad actors |
+| `security_scanner` *(new)* | log_only | `bot_categories.log_only[]` (default) | Qualys, Detectify, Rapid7, Shodan, Censys |
+| `residential_proxy` *(new)* | block | n/a | Bright Data (residential proxy network) |
+| `malicious` | hard block | `bot_categories.blocked[]` (default) | (no built-in entries; bucket for user rules) |
 
 > ⚠️ **`cloud_infrastructure` cannot be moved to `blocked[]` or `challenge[]`.** The hard-allow is enforced inside `BotDetector::determine_action()` — the safety override always wins, because blocking these probes takes your origin offline.
 
+### Customising the bot set
+
+The shipped registry is loaded automatically from `DefaultRegistry`. To change it without touching code, create `config/bb_registry.php`:
+
+```php
+<?php
+// Pick a smaller preset, drop a category, add your own bot
+return [
+    'preset'             => 'minimal',
+    'include_categories' => ['cloud_infrastructure'], // safety net
+    'exclude_categories' => ['seo_crawler'],
+    'additions' => [
+        'internal_uptime' => [
+            'name'                => 'Internal Uptime',
+            'user_agent_patterns' => ['InternalUptime/1.0'],
+            'category'            => 'monitoring',
+            'ip_ranges'           => ['10.0.0.0/8'],
+            'default_action'      => 'allow',
+        ],
+    ],
+];
+```
+
+See **[Custom Registries](./Custom-Registries)** for the full reference: presets (`full` / `minimal` / `verified-only` / `no-ai` / `no-seo` / `eu-only` / `human-only` / `custom`), category filters, additions, multi-tenant patterns, and the underlying `RegistryInterface` implementations (`DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, `EmptyRegistry`).
 ---
 
 ## Configuration Profiles (Recommended Starting Point)
@@ -367,11 +394,12 @@ Two layers of defense:
 ### Verification
 
 ```php
-use BadBehaviour\Bot\Registry;
+use BadBehaviour\Bot\RegistryFactory;
 use BadBehaviour\Util\IpUtil;
 
-// All five cloud bots are present and hard-allowed
-foreach (Registry::cloud_infrastructure() as $id => $def) {
+$registry = RegistryFactory::from_file();
+
+foreach ($registry->cloud_infrastructure() as $id => $def) {
     // $def->default_action === BotAction::ALLOW (enforced)
     // $def->robots_txt_token === null  (no robots.txt governance)
     // $def->ip_ranges is non-empty OR dynamic loading is enabled
@@ -380,6 +408,8 @@ foreach (Registry::cloud_infrastructure() as $id => $def) {
 // Test a known CF IP
 IpUtil::match_cidr('173.245.48.1', '173.245.48.0/20');  // true
 ```
+
+> The cloud-infrastructure fast path is hard-coded and reads from whatever `RegistryInterface` is in use. If you swap to a custom registry (e.g. `preset: 'human-only'`), your `additions` or `bots` MUST still include the five cloud-infrastructure entries — otherwise CDN probes will be blocked. The shipped `config/bb_registry.php` enforces this with `include_categories: ['cloud_infrastructure']`.
 
 If your CDN isn't on the list, [open an issue](https://github.com/Bad-Behaviour/badbehaviour/issues) — adding a new cloud provider is a 30-line patch.
 
@@ -1176,11 +1206,12 @@ php /path/to/badbehaviour/bin/update-ip-ranges.php --dry-run
 
 | File | Purpose |
 |------|---------|
-| `config/bb_config.php` | Typed PHP-array configuration (single source of truth) |
+| `config/bb_config.php` | Typed PHP-array configuration (single source of truth for detection settings) |
 | `config/bb_config.example.php` | Fully commented example |
+| `config/bb_registry.php` *(optional)* | Bot-registry preset, filters, additions. Drop next to `bb_config.php` to override the shipped `DefaultRegistry`. |
+| `config/bb_registry.example.php` | Fully commented registry example |
 | `config/bb_whitelist.conf` | Whitelist (INI — human-editable, simple) |
 | `bin/update-ip-ranges.php` | Cron script for `enable_dynamic_ip_ranges` |
-
 ---
 
 ## Migration from 2.x
