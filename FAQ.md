@@ -274,11 +274,11 @@ A: 3.0 ships with **~100 verified bots** across **11 populated categories** (plu
 | `seo_crawler` | 12 | Ahrefs, Semrush, MJ12, DotBot, Similarweb, Seobility, Botify, Siteimprove, Lumar, Oncrawl, Screaming Frog, ContentKing |
 | `archive_crawler` | 7 | Common Crawl, Internet Archive, UKWA, BnF, DNB, KB-NL, FOSSies, IABot |
 | `monitoring` | 5 | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse |
-| `feed_reader` *(new)* | 6 | Feedly, Inoreader, Flipboard, NewsBlur, Google News, Apple News |
-| `shopping_crawler` *(new)* | 5 | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify |
-| `cloud_infrastructure` *(new)* | 5 | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes |
-| `security_scanner` *(new)* | 5 | Qualys, Detectify, Rapid7, Shodan, Censys |
-| `residential_proxy` *(new)* | 1 | Bright Data (residential proxy network — default BLOCK) |
+| `feed_reader` | 6 | Feedly, Inoreader, Flipboard, NewsBlur, Google News, Apple News |
+| `shopping_crawler` | 5 | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify |
+| `cloud_infrastructure` | 5 | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes |
+| `security_scanner` | 5 | Qualys, Detectify, Rapid7, Shodan, Censys |
+| `residential_proxy` | 1 | Bright Data (residential proxy network — default BLOCK) |
 
 The registry is pluggable. Drop a `config/bb_registry.php` next to `bb_config.php` to pick a preset (`minimal`, `verified-only`, `no-ai`, `eu-only`, `human-only`), exclude categories, drop specific bots, or add your own — no code changes required. For programmatic use, the shipped `RegistryInterface` contract has implementations for `DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, and `EmptyRegistry`. See [Custom Registries](./Custom-Registries) and [Bot Registry](./Bot-Registry).
 
