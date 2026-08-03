@@ -122,6 +122,41 @@ The `GenericAdapter` doesn't write blocked-request logs to a database. This mean
 
 For most use cases, "blocking malicious traffic" is the only requirement and degraded mode is fine. For anything more, write a thin custom adapter (or use one of the platform-specific recipes below).
 
+### Customising the bot registry
+
+The shipped `GenericAdapter` uses `RegistryFactory::from_file()`, which reads `config/bb_registry.php` if present (preset, filters, additions) or falls back to `DefaultRegistry`. For programmatic control, inject a custom `RegistryInterface`:
+
+```php
+use BadBehaviour\Bot\Registry\DefaultRegistry;
+use BadBehaviour\Bot\Registry\InMemoryRegistry;
+use BadBehaviour\Bot\Registry\MergedRegistry;
+use BadBehaviour\Bot\BotDefinition;
+use BadBehaviour\Bot\BotCategory;
+use BadBehaviour\Bot\BotAction;
+use BadBehaviour\Bot\RegistryFactory;
+
+$registry = new MergedRegistry([
+    new DefaultRegistry(),
+    new InMemoryRegistry([
+        'my_internal_bot' => new BotDefinition(
+            id: 'my_internal_bot',
+            name: 'My Internal Search',
+            user_agent_patterns: ['MySearchBot'],
+            category: BotCategory::SEARCH_ENGINE,
+            default_action: BotAction::ALLOW,
+        ),
+    ]),
+]);
+
+// Use directly
+$bb = new BadBehaviour($config, $registry);
+
+// Or pass to RegistryFactory as the default for this adapter
+$adapter = new GenericAdapter($registry);
+```
+
+See [Custom Registries](./Custom-Registries) for the full presets/filters/additions reference.
+
 ### When in-memory counters are a problem
 
 If you have multiple PHP-FPM workers, **in-memory counters don't share state** — one worker might allow a request while another blocks the same IP. For multi-worker setups, you need either:
@@ -907,6 +942,10 @@ public function get_geoip(string $ip): ?array
 }
 ```
 
+### Your platform has its own bot set
+
+**Your platform has its own bot set** (e.g., private search engines, internal monitoring) that you want to be recognised by `BotDetector` and tagged with `bot_category` in logs — implement a custom `RegistryInterface` (or compose `DefaultRegistry` with `InMemoryRegistry` / `CustomRegistry`) and inject it via `new BadBehaviour($config, $registry)` or `bb_registry.php`. See [Custom Registries](./Custom-Registries).
+
 ---
 
 ## Legacy Port Migration (2.x → 3.0)
@@ -1429,7 +1468,7 @@ public function get_email(): string
     ],
 ],
 ```
-
+> **Custom registries**: if you create a `config/bb_registry.php` and accidentally drop the `cloud_infrastructure` category (e.g., via aggressive `exclude_categories`), CDN/LB health probes will be blocked and your origin goes offline. Always set `include_categories: ['cloud_infrastructure']` as a safety net. The shipped `config/bb_registry.php` enforces this. See [Custom Registries](./Custom-Registries).
 ---
 
 ## See Also
