@@ -130,17 +130,18 @@ A: This should **never** happen with a correct 3.0 install. `BotDetector::is_clo
 **Diagnose first:**
 
 ```php
-use BadBehaviour\Bot\Registry;
+use BadBehaviour\Bot\RegistryFactory;
 use BadBehaviour\Util\IpUtil;
 
-// What does the registry have?
-foreach (Registry::cloud_infrastructure() as $id => $def) {
+// What does the registry have? (DefaultRegistry or whatever's in config/bb_registry.php)
+$registry = RegistryFactory::from_file();
+foreach ($registry->cloud_infrastructure() as $id => $def) {
     error_log("[BadBehaviour] cloud bot $id has " . count($def->ip_ranges) . " IP ranges");
 }
 
 // Does the request IP match any of them?
 $ip = $_SERVER['REMOTE_ADDR'] ?? '';
-foreach (Registry::cloud_infrastructure() as $id => $def) {
+foreach ($registry->cloud_infrastructure() as $id => $def) {
     if (IpUtil::match_any($ip, $def->ip_ranges)) {
         error_log("[BadBehaviour] $ip matched cloud bot $id");
     }
@@ -501,6 +502,43 @@ public function log_request(RequestPackage $package, Result $result): void
 ```
 
 A separate worker drains the queue and writes to DB. Decouples web request latency from logging I/O entirely.
+
+## Q: I created a custom `bb_registry.php` and now Cloudflare probes are being blocked!
+
+A: The cloud-infrastructure fast path reads `cloud_infrastructure()` from your registry. If your custom config excludes or removes cloud bots, the fast path is a no-op and CDN/LB probes will be blocked → your origin goes offline.
+
+**Fix:** always include cloud infrastructure in your custom registry.
+
+```php
+// config/bb_registry.php — correct shape
+return [
+    'preset'             => 'minimal',                          // or any preset
+    'include_categories' => ['cloud_infrastructure'],           // FORCE-INCLUDE — safety net
+    'exclude_categories' => ['seo_crawler'],                    // your own exclusions
+];
+```
+
+Or, if you're using `preset: 'human-only'` or `preset: 'custom'`, you must add the five cloud-infrastructure bots via `additions` or `bots` yourself — those presets start empty. The shipped `config/bb_registry.php` enforces this with `include_categories: ['cloud_infrastructure']`.
+
+**Verify:**
+
+```bash
+php -r "
+require 'vendor/autoload.php';
+\$reg = BadBehaviour\Bot\RegistryFactory::fromFile();
+echo 'Cloud bots loaded: ' . count(\$reg->cloudInfrastructure()) . PHP_EOL;
+// Expected: 5
+"
+```
+
+If `0` is printed, your `include_categories` isn't being applied. Common causes:
+
+1. The `config/bb_registry.php` file isn't being found — check `CONFIG_DIR` and CWD search paths
+2. Your `exclude_categories` includes `cloud_infrastructure` and you forgot the matching `include_categories`
+3. You're using `preset: 'custom'` and didn't list cloud bots in `bots`
+
+See [Custom Registries](./Custom-Registries) for the full filter execution order and preset reference.
+
 
 ## Measuring performance
 
