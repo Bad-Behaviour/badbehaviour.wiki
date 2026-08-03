@@ -1,8 +1,8 @@
 # Bot Registry
 
-The Bad Behaviour 3.0 bot registry ships with **~100 verified bots** across **11 populated `BotCategory` cases** (plus two special buckets — `MALICIOUS` for hard-blocks and `UNKNOWN` for the fallback). Each bot is a `BotDefinition` entry in `src/Bot/Registry.php`, and all of them are loaded once per request into a UA index + token index for fast matching.
+The Bad Behaviour bot registry is implemented as a pluggable, composable system based on the `RegistryInterface` contract. The shipped `DefaultRegistry` contains **~100 verified bots** across **13 populated `BotCategory` cases** (plus two special buckets — `MALICIOUS` for hard-blocks and `UNKNOWN` for the fallback). Operators can use a smaller curated subset, exclude categories, add custom bots, or replace the registry entirely without forking the library.
 
-This page documents every entry, how matching works, and how to extend the registry.
+This page documents every shipped bot, how matching works, and how to extend the registry.
 
 ---
 
@@ -11,19 +11,10 @@ This page documents every entry, how matching works, and how to extend the regis
 1. [How bots are matched](#how-bots-are-matched)
 2. [BotCategory at a glance](#botcategory-at-a-glance)
 3. [Per-category reference](#per-category-reference)
-   - [Search Engines](#search-engines-search_engine)
-   - [AI Crawlers](#ai-crawlers-ai_crawler)
-   - [Social Crawlers](#social-crawlers-social_crawler)
-   - [SEO Crawlers](#seo-crawlers-seo_crawler)
-   - [Archive Crawlers](#archive-crawlers-archive_crawler)
-   - [Monitoring](#monitoring-monitoring)
-   - [Feed Readers](#feed-readers-feed_reader)
-   - [Shopping Crawlers](#shopping-crawlers-shopping_crawler)
-   - [Cloud Infrastructure](#cloud-infrastructure-cloud_infrastructure)
-   - [Security Scanners](#security-scanners-security_scanner)
 4. [Special categories](#special-categories)
 5. [Adding custom bots](#adding-custom-bots)
-6. [How to inspect the registry programmatically](#how-to-inspect-the-registry-programmatically)
+6. [Customising the registry](#customising-the-registry)
+7. [How to inspect the registry programmatically](#how-to-inspect-the-registry-programmatically)
 
 ---
 
@@ -31,9 +22,9 @@ This page documents every entry, how matching works, and how to extend the regis
 
 `BotDetector` evaluates each request in three phases:
 
-1. **Cloud fast path** — `is_cloud_infrastructure_ip()` checks the request IP against known CDN/LB ranges (AWS, Cloudflare, Fastly, GCP) and short-circuits to `ALLOW` before any UA work. See [Cloud Infrastructure](#cloud-infrastructure-cloud_infrastructure) below.
-2. **UA substring match** — `Registry::find_by_ua($user_agent)` iterates the prebuilt UA-fragment index. A fragment must be **≥4 chars** to be indexed.
-3. **Token match (fallback)** — if substring matching yields nothing, `Registry::find_by_tokens($ua)` tokenizes the UA (delimiters `[^\w]+`), filters tokens **<5 chars** and tokens in the `NOISE_TOKENS` allowlist (`mozilla`, `compatible`, `chrome`, `google`, `browser`, `agent`, …), then looks each one up in the token index.
+1. **Cloud fast path** — `is_cloud_infrastructure_ip()` checks the request IP against known CDN/LB ranges (AWS, Cloudflare, Fastly, GCP, Azure) and short-circuits to `ALLOW` before any UA work. See [Cloud Infrastructure](#cloud-infrastructure-cloud_infrastructure) below.
+2. **UA substring match** — `RegistryInterface::find_by_ua($user_agent)` iterates the prebuilt UA-fragment index. A fragment must be **≥4 chars** to be indexed.
+3. **Token match (fallback)** — if substring matching yields nothing, `RegistryInterface::find_by_tokens($ua)` tokenizes the UA (delimiters `[^\w]+`), filters tokens **<5 chars** and tokens in the `RegistryTokens::NOISE` allowlist (`mozilla`, `compatible`, `chrome`, `google`, `browser`, `agent`, …), then looks each one up in the token index.
 
 For each candidate bot, `BotDetector::detect_uncached()` then verifies the request is actually from that bot:
 
@@ -42,9 +33,13 @@ For each candidate bot, `BotDetector::detect_uncached()` then verifies the reque
 
 A request is **verified** if either IP or DNS matches. Unverified bots are passed to `determine_action()`, which uses the bot's category, the verified flag, and your configuration to pick `ALLOW` / `CHALLENGE` / `BLOCK` / `LOG_ONLY`.
 
+> **Custom registries**: `BotDetector` calls into whatever `RegistryInterface` is passed in. The cloud fast path reads `$registry->cloud_infrastructure()`, UA matching reads `$registry->find_by_ua()`, and individual lookups read `$registry->get($bot_id)`. Swap the registry to swap the bot set — no other code changes required. See [Customising the registry](#customising-the-registry).
+
 ---
 
 ## BotCategory at a glance
+
+The `BotCategory` enum has **13 cases**. The `DefaultRegistry` populates 11 of them with shipped bots; `MALICIOUS` and `UNKNOWN` are reserved.
 
 | Case | Default behavior | Configurable via | Notable entries |
 |---|---|---|---|
@@ -52,12 +47,13 @@ A request is **verified** if either IP or DNS matches. Unverified bots are passe
 | `AI_CRAWLER` | depends on `ai_crawlers.*` | `ai_crawlers.allowed[]`, `strict`, `block_unverified` | GPTBot, ClaudeBot, Gemini, PerplexityBot, Meta-ExternalAgent, Applebot-Extended, GrokBot, MistralBot, BrightData (default **BLOCK**), … (16) |
 | `SOCIAL_CRAWLER` | verified → allow, unverified → log_only | (no config switch) | Facebook, Twitter/X, Kakao, LINE, WeChat, Notion, … (13) |
 | `SEO_CRAWLER` | verified → default_action, unverified → block | (no config switch) | Ahrefs, Semrush, MJ12bot, Similarweb, Seobility, Botify, Siteimprove, Lumar, Oncrawl, Screaming Frog, ContentKing (12) |
-| `ARCHIVE_CRAWLER` | verified → allow | `bot_categories.allowed[]` (default) | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL (6 + IABot) |
+| `ARCHIVE_CRAWLER` | verified → allow | `bot_categories.allowed[]` (default) | Internet Archive, Common Crawl, UKWA, BnF, DNB, KB-NL (7) |
 | `MONITORING` | verified → allow | `bot_categories.allowed[]` (default) | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse (5) |
 | `FEED_READER` | verified → allow | `bot_categories.allowed[]` (default) | Feedly, Apple News, Google News, Inoreader, Flipboard, NewsBlur (6) |
 | `SHOPPING_CRAWLER` | verified → allow | `bot_categories.allowed[]` (default) | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify (5) |
 | `CLOUD_INFRASTRUCTURE` | **HARD allow** — cannot be overridden | (hard-coded in `BotDetector`) | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes (5) |
 | `SECURITY_SCANNER` | log_only | `bot_categories.log_only[]` (default) | Qualys, Detectify, Rapid7, Shodan, Censys (5) |
+| `RESIDENTIAL_PROXY` | block | (no config switch) | Bright Data (default **BLOCK**) |
 | `MALICIOUS` | hard block | `bot_categories.blocked[]` (default) | (no built-in entries; bucket for user rules) |
 | `UNKNOWN` | (fallback; not in registry) | n/a | Anything not matched above falls through to behavioral + blacklist checks |
 
@@ -105,7 +101,7 @@ For each category: bot ID (registry key), display name, verification method, def
 | `fossies` | FOSSies-Fresher | DNS `fossies.org` | `ALLOW` | `FOSSies-Fresher` |
 | `coccoc` | Cốc Cốc (Vietnam #1) | DNS `coccoc.com` | `ALLOW` | `coccocbot`, `CocCocBot` |
 | `mailru` | Mail.ru / Rambler (Russia) | DNS `mail.ru` | `ALLOW` | `Mail.RU_Bot`, `Rambler`, `MailRuBot` |
-| `petal` | **PetalBot / AspiegelBot (Huawei Search)** — *promoted from SEO in 3.0* | DNS `petalbot.com` | `ALLOW` | `PetalBot`, `AspiegelBot`, `PetalBot-Huawei` |
+| `petal` | **PetalBot / AspiegelBot (Huawei Search)** — *promoted from SEO* | DNS `petalbot.com` | `ALLOW` | `PetalBot`, `AspiegelBot`, `PetalBot-Huawei` |
 | `zum` | Zum (Korea) | IP ranges only | `ALLOW` | `ZumBot`, `ZUMBot`, `ZumSearch` |
 | `stract` | Stract (Open Source Search) | none | `ALLOW` | `StractBot`, `stract.com`; token-only (cloud-hosted, ranges drift) |
 | `marginalia` | Marginalia (Indie) | none | `ALLOW` | `MarginaliaBot`, `marginalia.nu`; token-only |
@@ -136,7 +132,7 @@ For each category: bot ID (registry key), display name, verification method, def
 | `amazon_ai` | Amazonbot (AWS AI Crawler) | DNS `amazonbot.amazon` | `CHALLENGE` | `Amazonbot`, `AWSBot`; CloudFront/ELB ranges |
 | `semantic_scholar` | Semantic Scholar (AI2 / Allen Institute) | DNS `semanticscholar.org` | `CHALLENGE` | `SemanticScholarBot`, `S2Bot`, `AI2Bot` |
 | `diffbot` | Diffbot (Knowledge Graph AI) | DNS `diffbot.com` | `CHALLENGE` | `Diffbot`, `diffbot.com` |
-| `brightdata` | **Bright Data (Data Collector / Proxy Network)** | none | **`BLOCK`** | `BrightData`, `DataCollector`, `Luminati`, `BrightDataBot` — residential proxy network, IP-based detection is useless |
+| `brightdata` | **Bright Data (Residential Proxy Network)** | none | **`BLOCK`** | `BrightData`, `DataCollector`, `Luminati`, `BrightDataBot` — residential proxy network, IP-based detection is useless |
 
 > ⚠️ `brightdata` defaults to `BLOCK` regardless of `ai_crawlers.allowed[]`. To allow it, override `default_action` in a custom registry subclass or add a `custom_rule` with `action: 'allow'`.
 
@@ -195,7 +191,7 @@ For each category: bot ID (registry key), display name, verification method, def
 
 **Default behavior:** verified → `ALLOW` (via `bot_categories.allowed[]`).
 
-**Count:** 6 (+ IABot).
+**Count:** 7 (includes `IABot` and `fossies`).
 
 | ID | Name | Verification | Default | Notes |
 |---|---|---|---|---|
@@ -205,6 +201,7 @@ For each category: bot ID (registry key), display name, verification method, def
 | `biblio_nationale_fr` | BnF (Gallica, France) | DNS `bnf.fr` | `ALLOW` | `BnF-Bot`, `BnfBot`, `GallicaBot` |
 | `dnb_de` | Deutsche Nationalbibliothek (DNB, Germany) | DNS `dnb.de` | `ALLOW` | `DNB-Bot`, `DNB_Crawler` |
 | `kb_nl` | Koninklijke Bibliotheek (Netherlands) | DNS `kb.nl` | `ALLOW` | `KB-Bot`, `KBNL-Crawler`, `DelpherBot` |
+| `fossies` | FOSSies (Fraunhofer SCAI) | DNS `fossies.org` | `ALLOW` | `FOSSies-Fresher`; `148.251.0.0/16` |
 | `iabot` | Internet Archive Bot (Wikimedia) | DNS `wikimedia.org` | `ALLOW` | `IABot`; categorized under `archive_crawler` despite being in `utility_bots()` |
 
 ---
@@ -307,9 +304,23 @@ If a specific scanner hammers you, move `security_scanner` from `log_only[]` to 
 
 ---
 
+### Residential Proxies (`RESIDENTIAL_PROXY`)
+
+**Default behavior:** `BLOCK` — residential proxy networks used for scraping. The category exists so site owners can see "yes, this is Bright Data's network" in logs, but the default action is `BLOCK` because residential proxies make per-IP abuse prevention useless (every request looks like a different home user).
+
+**Count:** 1 (extensible).
+
+| ID | Name | Verification | Default | Notes |
+|---|---|---|---|---|
+| `brightdata` | Bright Data (Residential Proxy Network) | none | `BLOCK` | `BrightData`, `DataCollector`, `Luminati`, `BrightDataBot` |
+
+To allow a specific residential proxy, override `default_action` via a custom registry subclass or add a `custom_rule` with `action: 'allow'`. New residential proxy operators (e.g., `oxylabs`, `smartproxy`, `iproyal`) can be added by extending `DefaultRegistry::residential_crawlers()`.
+
+---
+
 ## Special categories
 
-These two `BotCategory` cases don't have entries in `Registry.php`:
+Two `BotCategory` cases don't have entries in `DefaultRegistry`:
 
 - **`MALICIOUS`** — hard-block bucket. You put categories here in `bot_categories.blocked[]`. Reserved for known-bad actors the user (or a future threat-intel feed) wants to nuke on sight.
 - **`UNKNOWN`** — fallback. Requests whose UA doesn't match any registered bot (and aren't caught by `BlacklistDetector`, `BehavioralDetector`, etc.) fall through to the rest of the pipeline as "unknown".
@@ -318,19 +329,24 @@ These two `BotCategory` cases don't have entries in `Registry.php`:
 
 ## Adding custom bots
 
-To add a new bot without forking the library, use `custom_rules` in `config/bb_config.php`:
+There are **three** ways to add custom bots, in increasing order of code complexity:
+
+### 1. `config/bb_registry.php` additions (no code changes)
+
+Drop a `config/bb_registry.php` next to your `bb_config.php` and use the `additions` key. See [Customising the registry](#customising-the-registry) below for the full schema.
+
+### 2. `custom_rules` in `config/bb_config.php` (simplest)
+
+For inline rules that don't need to appear in `Registry::all()`:
 
 ```php
 'custom_rules' => [
-    // Block a custom UA pattern outright
     [
         'type'    => 'ua_regex',
         'value'   => '/MyInternalScraper\/(\d+)\./i',
         'action'  => 'block',
         'id'      => 'internal_scraper',
     ],
-
-    // Log a new bot you're still evaluating
     [
         'type'    => 'ua_contains',
         'value'   => 'NewSearchBot',
@@ -343,37 +359,128 @@ To add a new bot without forking the library, use `custom_rules` in `config/bb_c
 **Rule types:** `ip`, `ua_regex`, `ua_contains`, `asn`, `country`, `header`.
 **Actions:** `allow`, `block`, `challenge`, `log`.
 
-If you want a bot to appear in `Registry::all()` (so it counts toward bot-category stats, shows up in logging with `bot_category` metadata, and gets the `BotDetector` UA-match fast path), subclass `Registry` and add your own `category_bots()` method, then inject it via a custom adapter.
+### 3. Custom `RegistryInterface` implementation (full control)
+
+If you want a bot to appear in `$registry->all()` (so it counts toward bot-category stats, shows up in logging with `bot_category` metadata, and gets the `BotDetector` UA-match fast path), implement `RegistryInterface` directly or compose built-in implementations via `MergedRegistry`:
+
+```php
+use BadBehaviour\Bot\BotDefinition;
+use BadBehaviour\Bot\BotCategory;
+use BadBehaviour\Bot\BotAction;
+use BadBehaviour\Bot\Registry\InMemoryRegistry;
+use BadBehaviour\Bot\Registry\MergedRegistry;
+use BadBehaviour\Bot\Registry\DefaultRegistry;
+
+$registry = new MergedRegistry([
+    new DefaultRegistry(),
+    new InMemoryRegistry([
+        'internal_search' => new BotDefinition(
+            id: 'internal_search',
+            name: 'My Internal Search Crawler',
+            user_agent_patterns: ['MyBot', 'MyBot/1.0'],
+            host_patterns: ['mybot.example.com'],
+            ip_ranges: ['10.0.0.0/8'],
+            verify_dns: true,
+            dns_suffix: 'mybot.example.com',
+            category: BotCategory::SEARCH_ENGINE,
+            robots_txt_token: 'MyBot',
+            default_action: BotAction::ALLOW,
+            description: 'Internal search indexer',
+        ),
+    ]),
+]);
+
+$bb = new BadBehaviour($config, $registry);
+```
 
 For most use cases, `custom_rules` is sufficient and doesn't require touching the registry.
 
 ---
 
-## How to inspect the registry programmatically
+## Customising the registry
+
+Operators can change which bots are recognised by dropping a `config/bb_registry.php` file alongside `bb_config.php`. The file returns an array; the schema is processed in this fixed order:
+
+1. **Load preset** — one of `full` (default), `minimal`, `verified-only`, `no-ai`, `no-seo`, `eu-only`, `human-only`, `custom`.
+2. **Apply `exclude_categories`** — drop entire categories.
+3. **Apply `include_categories`** — re-add categories, overriding `exclude_categories` (use this to **force-include `cloud_infrastructure`** even when filtering aggressively).
+4. **Apply `exclude_bots`** — drop specific bot IDs by name.
+5. **Apply `additions`** — add custom bots on top of the preset (later wins on ID collision).
+
+### Quick start
 
 ```php
-use BadBehaviour\Bot\Registry;
+<?php
+// config/bb_registry.php
+return [
+    'preset' => 'minimal',
+    'include_categories' => ['cloud_infrastructure'],  // safety net
+    'additions' => [
+        'internal_uptime_monitor' => [
+            'name'                => 'Internal Uptime Monitor',
+            'user_agent_patterns' => ['InternalMonitor/1.0'],
+            'category'            => 'monitoring',
+            'ip_ranges'           => ['10.0.0.0/8'],
+            'default_action'      => 'allow',
+        ],
+    ],
+];
+```
+
+### Available presets
+
+| Preset | Bots loaded | Description |
+|---|---|---|
+| `full` *(default)* | ~100 | All shipped bots across all categories |
+| `minimal` | ~30 | Most commonly-encountered bots only |
+| `verified-only` | ~70 | Only bots with DNS verification or IP ranges |
+| `no-ai` | ~85 | Everything except AI crawlers |
+| `no-seo` | ~88 | Everything except SEO crawlers |
+| `eu-only` | ~25 | European search engines + EU-relevant bots |
+| `human-only` | 0 | Empty registry (use with `additions` to keep only known bots) |
+| `custom` | varies | Use ONLY the bots defined in `bots` |
+
+> ⚠️ When using `human-only` or `custom`, your config **must** include cloud-infrastructure bots via `additions` or `bots` — otherwise CDN/LB health probes will be blocked.
+
+For the full reference (every key, schema for `additions`, multi-tenant patterns, performance impact), see **[Custom Registries](./Custom-Registries)**.
+
+---
+
+## How to inspect the registry programmatically
+
+The registry contract is `RegistryInterface` (snake_case to match project style). All built-in implementations — `DefaultRegistry`, `InMemoryRegistry`, `FilteredRegistry`, `MergedRegistry`, `CustomRegistry`, `EmptyRegistry` — satisfy it.
+
+```php
+use BadBehaviour\Bot\RegistryFactory;
+use BadBehaviour\Bot\RegistryInterface;
 use BadBehaviour\Bot\BotCategory;
 use BadBehaviour\Bot\BotAction;
 
-// Every registered bot, flattened
-$all = Registry::all();             // ~100 entries
+// Load the active registry (from bb_registry.php or default)
+$registry = RegistryFactory::from_file();
 
-// Per-category access
-$engines = Registry::search_engines();    // 26
-$crawlers = Registry::ai_crawlers();      // 16
-$social = Registry::social_crawlers();    // 13
-$seo = Registry::seo_crawlers();          // 12
-$archives = Registry::archive_crawlers(); // 6
-$monitoring = Registry::monitoring();     // 5
-$feeds = Registry::feed_readers();        // 6
-$shopping = Registry::shopping_crawlers();// 5
-$cloud = Registry::cloud_infrastructure();// 5
-$security = Registry::security_scanners();// 5
-$utility = Registry::utility_bots();      // 1 (IABot)
+// Or grab it from a running BadBehaviour instance
+$registry = $bb->get_registry();
+
+// Counts and membership
+$count = $registry->count();           // ~100 for full preset
+$has_google = $registry->has('googlebot');  // true
+
+// Per-category accessors
+$engines    = $registry->search_engines();     // 26
+$crawlers   = $registry->ai_crawlers();        // 16
+$social     = $registry->social_crawlers();    // 13
+$seo        = $registry->seo_crawlers();       // 12
+$archives   = $registry->archive_crawlers();   // 7
+$monitoring = $registry->monitoring();         // 5
+$feeds      = $registry->feed_readers();       // 6
+$shopping   = $registry->shopping_crawlers();  // 5
+$cloud      = $registry->cloud_infrastructure(); // 5
+$security   = $registry->security_scanners();  // 5
+$residential = $registry->residential_crawlers(); // 1
 
 // Look up a single bot
-$googlebot = Registry::search_engines()['googlebot'];
+$googlebot = $registry->get('googlebot');
 $googlebot->name;                  // "Googlebot"
 $googlebot->category;              // BotCategory::SEARCH_ENGINE
 $googlebot->default_action;        // BotAction::ALLOW
@@ -384,10 +491,10 @@ $googlebot->ip_ranges;             // 15+ CIDRs
 $googlebot->robots_txt_token;      // "Googlebot"
 
 // Match a UA (for debugging / custom integrations)
-$candidates = Registry::find_by_ua('Mozilla/5.0 (compatible; AhrefsBot/7.0; ...)');
+$candidates = $registry->find_by_ua('Mozilla/5.0 (compatible; AhrefsBot/7.0; ...)');
 // Returns: ['ahrefs']
 
-$tokens = Registry::find_by_tokens('... some weird UA ...');
+$tokens = $registry->find_by_tokens('... some weird UA ...');
 // Returns: bot IDs whose tokens match (≥5 chars, non-noise)
 
 // Category helpers
@@ -395,15 +502,27 @@ BotCategory::CLOUD_INFRASTRUCTURE->label();              // "Cloud Infrastructur
 BotCategory::CLOUD_INFRASTRUCTURE->default_action_hint(); // "allow"
 BotCategory::SECURITY_SCANNER->default_action_hint();     // "log_only"
 BotCategory::MALICIOUS->default_action_hint();            // "block"
+BotCategory::RESIDENTIAL_PROXY->default_action_hint();     // "block"
 ```
+
+### Composability
+
+The shipped implementations compose freely. Common patterns:
+
+- **`MergedRegistry([DefaultRegistry, CustomRegistry(...])`** — ship defaults, overlay custom bots.
+- **`FilteredRegistry(DefaultRegistry, exclude_categories: ['seo_crawler'])`** — drop a category at runtime.
+- **`new InMemoryRegistry($bots_from_db)`** — build from a database (e.g., per-tenant bots).
+- **`new EmptyRegistry()`** — humans-only baseline; combine via `MergedRegistry` with explicit additions.
+- **`RegistryFactory::from_array([...])`** — same as parsing `bb_registry.php`, but for programmatic construction.
 
 ---
 
 ## See also
 
+- [Custom Registries](./Custom-Registries) — full preset/filter/additions reference, multi-tenant patterns, testing
 - [Configuration](Configuration) — full `bot_categories` reference and risk matrix
 - [Cloud Infrastructure Safety](Configuration#cloud-infrastructure-safety--read-this-if-youre-behind-a-cdn) — why `CLOUD_INFRASTRUCTURE` cannot be blocked
 - [Dynamic IP Range Feeds](Dynamic-IP-Range-Feeds) — keeping ranges fresh via cron
-- [Writing a Custom Adapter](Writing-a-Custom-Adapter) — extending the registry for your platform
+- [Writing a Custom Adapter](Writing-a-Custom-Adapter) — wiring custom registries through your adapter
 - [Understanding Error Codes](Understanding-Error-Codes) — what `ResultCode::BLOCKED_BOT` etc. mean
-- [Becoming a Verified Bot](Becoming-a-Verified-Bot)
+- [Becoming a Verified Bot](Becoming-a-Verified-Bot) — if you operate a bot and want to be added
