@@ -420,6 +420,8 @@ CREATE TABLE IF NOT EXISTS `prefix_bad_behaviour` (
 
 For SQLite (WackoWiki), the schema is a series of statements — see `WackoWikiAdapter::get_table_schema()` for the canonical version.
 
+> **Custom registries**: if you create a custom `config/bb_registry.php` and want the bot set to apply at the schema-creation layer too (e.g. to log additional bot categories), make sure the `bot_category` and `bot_verified` columns exist — they're in the shipped 3.0 schema and the default migration SQL in `Migration`.
+
 ### Migrating from 2.x
 
 If you have an existing 2.x installation, see [Migration](./Migration) for the SQL to add the new columns. The 3.0 schema is a strict superset of 2.x's; old data is preserved.
@@ -806,6 +808,7 @@ See [Troubleshooting → Performance is slow!](./Troubleshooting#q-performance-i
 
 Once installation is verified:
 
+0. **(Optional) Customise the bot registry**: drop `config/bb_registry.example.php` → `config/bb_registry.php` next to your `bb_config.php` to pick a preset (`full` / `minimal` / `no-ai` / …), exclude categories, drop specific bots, or add your own. The shipped `DefaultRegistry` is used if no file is present. See [Custom Registries](./Custom-Registries).
 1. **Monitor for 1–2 weeks** with the **Default profile**. Review logs for false positives.
 2. **Enable `show_detailed_block_page = true`** for better support diagnostics.
 3. **Audit permitted bots** using `custom_rules` with `action: 'log'` — see [Configuration → Custom Rules](./Configuration#custom-rules-custom_rules).
