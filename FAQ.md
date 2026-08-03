@@ -22,7 +22,7 @@ A: Absolutely! This is one of the reasons for Bad Behaviour's existence. By prev
 
 ## Q: Does Bad Behaviour block search engines such as Google?
 
-A: No. Bad Behaviour permits search engines which respect [robots.txt](https://www.robotstxt.org/) and do not make verifiable DNS/IP claims of identity. **3.0 ships with 25+ verified search engines**, including:
+A: No. Bad Behaviour permits search engines which respect [robots.txt](https://www.robotstxt.org/) and do not make verifiable DNS/IP claims of identity. **3.0 ships with 26 verified search engines**, including:
 
 | Region | Engines |
 |---|---|
@@ -32,7 +32,11 @@ A: No. Bad Behaviour permits search engines which respect [robots.txt](https://w
 | Korea | Naver, Daum, Zum |
 | Vietnam | Cốc Cốc |
 | Czech | Seznam, Centrum / Sklik |
-| Huawei ecosystem | PetalBot (now classified as a real search engine, promoted from SEO) |
+| Huawei ecosystem | PetalBot |
+
+The registry is pluggable: drop a `config/bb_registry.php` next to `bb_config.php` and pick a preset (`minimal`, `verified-only`, `eu-only`, …), exclude categories, drop specific bots, or add your own. See [Custom Registries](./Custom-Registries).
+
+If you notice that a search engine crawler has been blocked by Bad Behaviour, you can be certain that it was wasting your resources, not obeying robots.txt, or both.
 
 If you notice that a search engine crawler has been blocked by Bad Behaviour, you can be certain that it was wasting your resources, not obeying robots.txt, or both.
 
@@ -82,10 +86,12 @@ The protection has two layers:
 **Verification:**
 
 ```php
-use BadBehaviour\Bot\Registry;
+use BadBehaviour\Bot\RegistryFactory;
 use BadBehaviour\Util\IpUtil;
 
-foreach (Registry::cloud_infrastructure() as $id => $def) {
+$registry = RegistryFactory::from_file();
+
+foreach ($registry->cloud_infrastructure() as $id => $def) {
     // $def->default_action === BotAction::ALLOW (enforced)
     // $def->robots_txt_token === null  (no robots.txt governance)
     // $def->ip_ranges is non-empty OR dynamic loading is enabled
@@ -93,6 +99,8 @@ foreach (Registry::cloud_infrastructure() as $id => $def) {
 
 IpUtil::match_cidr('173.245.48.1', '173.245.48.0/20');  // true (Cloudflare IP)
 ```
+
+> The cloud fast path reads `cloud_infrastructure()` from whatever `RegistryInterface` is in use. If you swap to a custom registry (`preset: 'human-only'` or `custom`), your config MUST keep cloud-infrastructure bots — see [Custom Registries](./Custom-Registries).
 
 If your CDN isn't on the list, please [open an issue](https://github.com/Bad-Behaviour/badbehaviour/issues) — adding a new cloud provider is a 30-line patch.
 
@@ -256,22 +264,62 @@ See [Dynamic IP Range Feeds](./Dynamic-IP-Range-Feeds) for full details and trou
 
 ## Q: What's in the bot registry? How many bots are supported?
 
-A: 3.0 ships with **~80 verified bots** across **11 categories**:
+A: 3.0 ships with **~100 verified bots** across **11 populated categories** (plus 2 reserved buckets, `MALICIOUS` and `UNKNOWN`):
 
 | Category | Count | Examples |
 |---|---|---|
-| `search_engine` | 25+ | Google, Bing, Yandex, Baidu, DuckDuckGo, Brave, Kagi, plus 10+ regional (Cốc Cốc, mail.ru, Petal, Zum, Stract, Marginalia, Centrum…) |
-| `ai_crawler` | 15+ | GPTBot, Claude, Gemini, Perplexity, Meta, Apple, Grok, Mistral, Cohere, You.com, Amazon, Semantic Scholar, Diffbot, BrightData |
-| `social_crawler` | 13+ | Facebook, Twitter/X, LinkedIn, Discord, Slack, Telegram, WhatsApp, Pinterest, Reddit, Kakao, LINE, WeChat, Notion |
-| `seo_crawler` | 12+ | Ahrefs, Semrush, MJ12, DotBot, Similarweb, Seobility, Botify, Siteimprove, Lumar, Oncrawl, Screaming Frog, ContentKing |
-| `archive_crawler` | 6 | Common Crawl, Internet Archive, UKWA, BnF, DNB, KB-NL |
+| `search_engine` | 26 | Google, Bing, Yandex, Baidu, DuckDuckGo, Brave, Kagi, plus 10+ regional (Cốc Cốc, mail.ru, Petal, Zum, Stract, Marginalia, Centrum…) |
+| `ai_crawler` | 15 | GPTBot, Claude, Gemini, Perplexity, Meta, Apple, Grok, Mistral, Cohere, You.com, Amazon, Semantic Scholar, Diffbot |
+| `social_crawler` | 13 | Facebook, Twitter/X, LinkedIn, Discord, Slack, Telegram, WhatsApp, Pinterest, Reddit, Kakao, LINE, WeChat, Notion |
+| `seo_crawler` | 12 | Ahrefs, Semrush, MJ12, DotBot, Similarweb, Seobility, Botify, Siteimprove, Lumar, Oncrawl, Screaming Frog, ContentKing |
+| `archive_crawler` | 7 | Common Crawl, Internet Archive, UKWA, BnF, DNB, KB-NL, FOSSies, IABot |
 | `monitoring` | 5 | UptimeRobot, Pingdom, StatusCake, GTmetrix, Lighthouse |
 | `feed_reader` *(new)* | 6 | Feedly, Inoreader, Flipboard, NewsBlur, Google News, Apple News |
 | `shopping_crawler` *(new)* | 5 | Google Shopping, Bing Shopping, Pinterest Shopping, Facebook Catalog, Shopify |
 | `cloud_infrastructure` *(new)* | 5 | Cloudflare, AWS ELB, GCP LB, Azure, Fastly health probes |
 | `security_scanner` *(new)* | 5 | Qualys, Detectify, Rapid7, Shodan, Censys |
-| `malicious` | varies | Known-bad actors |
+| `residential_proxy` *(new)* | 1 | Bright Data (residential proxy network — default BLOCK) |
+
+The registry is pluggable. Drop a `config/bb_registry.php` next to `bb_config.php` to pick a preset (`minimal`, `verified-only`, `no-ai`, `eu-only`, `human-only`), exclude categories, drop specific bots, or add your own — no code changes required. For programmatic use, the shipped `RegistryInterface` contract has implementations for `DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, and `EmptyRegistry`. See [Custom Registries](./Custom-Registries) and [Bot Registry](./Bot-Registry).
 
 Each bot entry includes the user-agent fragments used for matching, optional host patterns, optional IP ranges (for verified bots), an optional DNS suffix for reverse-lookup verification, the robots.txt token, and the default action.
 
 See [Bot Registry](./Bot-Registry) for the complete per-bot reference.
+
+## Q: Can I customise the bot registry without writing PHP code?
+
+A: Yes. Drop a `config/bb_registry.php` file next to your `bb_config.php`:
+
+```php
+<?php
+return [
+    // Pick a preset: full (default), minimal, verified-only,
+    // no-ai, no-seo, eu-only, human-only, custom
+    'preset' => 'minimal',
+
+    // Drop entire categories
+    'exclude_categories' => ['seo_crawler'],
+
+    // Force-include (overrides exclude_categories) — CRITICAL for
+    // cloud_infrastructure so CDN/LB health probes pass through
+    'include_categories' => ['cloud_infrastructure'],
+
+    // Drop specific bots by ID
+    'exclude_bots' => ['petal', 'brightdata'],
+
+    // Add your own bots on top of the preset
+    'additions' => [
+        'internal_uptime' => [
+            'name'                => 'Internal Uptime Monitor',
+            'user_agent_patterns' => ['InternalMonitor/1.0'],
+            'category'            => 'monitoring',
+            'ip_ranges'           => ['10.0.0.0/8'],
+            'verify_dns'          => true,
+            'dns_suffix'          => 'monitor.internal',
+            'default_action'      => 'allow',
+        ],
+    ],
+];
+```
+
+Eight presets are shipped: `full`, `minimal`, `verified-only`, `no-ai`, `no-seo`, `eu-only`, `human-only`, `custom`. Filter execution order is fixed: load preset → `exclude_categories` → `include_categories` → `exclude_bots` → `additions`. For programmatic use (multi-tenant, runtime swapping), the `RegistryInterface` contract has six implementations — `DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, `EmptyRegistry` — and `RegistryFactory::from_file()` / `from_array()` / `default()` for building them. See [Custom Registries](./Custom-Registries) for the full reference.
