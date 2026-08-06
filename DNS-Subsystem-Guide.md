@@ -1,4 +1,4 @@
-# BadBehaviour 3.0 — DNS Subsystem Guide
+# DNS Subsystem Guide
 
 ## Overview
 
