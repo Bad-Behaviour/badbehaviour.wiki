@@ -1,85 +1,117 @@
-# DNS Subsystem Guide
+# BadBehaviour 3.0 — DNS Subsystem Guide
 
 ## Overview
 
-BadBehaviour 3.0 has **three independent DNS subsystems**. They solve different problems, have different performance profiles, and can be enabled independently or in combination. Picking the right combination depends on what you actually need to defend against, what infrastructure you have, and how latency-sensitive your traffic is.
+BadBehaviour 3.0 uses DNS at three different points in its detection pipeline. They solve different problems, have different performance profiles, and fail in different ways — but from the operator's perspective, they are **one underlying DNS infrastructure**, not three features to choose between.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│                  BadBehaviour 3.0 DNS Subsystems                     │
-├──────────────────────┬──────────────────────┬────────────────────────┤
-│  1. SYNCHRONOUS DNS  │  2. ASYNC DNS        │  3. ON-DEMAND REFRESH  │
-│     VERIFICATION     │     (DYNAMIC IP      │     ("WEB CRON")       │
-│                      │      RANGE FEEDS)    │                        │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ Verify claimed bots  │ Fetch cloud IP       │ Cron substitute:       │
-│ via reverse DNS +    │ ranges from CDN/     │ probabilistic lazy     │
-│ optional forward     │ cloud providers      │ refresh on requests    │
-│ confirmation         │ after response       │                        │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ Per-request, in      │ Background,          │ Inline, but gated by   │
-│ the request path     │ shutdown_function    │ probability + age      │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ ~40-300ms FIRST      │ ~5-30s per feed       │ ~0ms (skipped most     │
-│ request per bot IP,  │ ONCE per TTL         │ requests); 5-30s when  │
-│ then cached          │                      │ triggered              │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ Default: ON          │ Default: ON          │ Default: OFF           │
-│                      │                      │ (PLANNED — not yet     │
-│                      │                      │  implemented)          │
-└──────────────────────┴──────────────────────┴────────────────────────┘
+│                  Operator's view                                      │
+├──────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│   preset:        minimal                                             │
+│   strictness:    normal                                              │
+│                                                                      │
+│   → DNS infrastructure picks itself: which subsystems run,          │
+│     which are disabled, what cache TTLs to use.                      │
+│                                                                      │
+├──────────────────────────────────────────────────────────────────────┤
+│                  Implementation (hidden from operator)                │
+├──────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│   1. Synchronous DNS verification    ← catches bot spoofers         │
+│   2. Async dynamic IP range feeds    ← keeps cloud-IP list current  │
+│   3. On-demand cache refresh         ← cron substitute [PLANNED]   │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
 ```
+
+This guide explains how the three subsystems work, how `strictness` selects among them, and what knobs exist for operators who need to override the defaults.
+
+---
+
+## What You Actually Control
+
+Most operators change **one or two settings**:
+
+```php
+return [
+    'preset'     => 'minimal',     // which bots to recognize
+    'strictness' => 'normal',      // which DNS subsystems to enable
+];
+```
+
+That's it. The DNS infrastructure (sync verification, async feeds, cache TTLs) is automatically configured based on `strictness`. The settings documented in this guide (`dns_verification.timeout_ms`, `dynamic_ip_ranges.feeds`, etc.) are **escape hatches** for the 1% of operators who need fine-grained control.
+
+### The `strictness` Knob
+
+The full mapping between strictness and DNS infrastructure:
+
+| Strictness level | Sync DNS verify | Async IP ranges | Forward DNS confirm | Negative cache TTL |
+|---|---|---|---|---|
+| `monitor-only` | ❌ OFF | ❌ OFF | ❌ | n/a |
+| `normal` (default) | ✅ ON | ✅ ON | ❌ | 1 hour |
+| `strict` | ✅ ON | ✅ ON | ✅ ON (catches PTR spoofing) | 1 day |
+
+Plus implied effects:
+- `monitor-only`: no DNS lookups at all. Requests are logged but not verified against bot UAs.
+- `normal`: sync DNS verification runs for bots claiming to be Google/Bing/etc. Async feed keeps Cloudflare/AWS/GCP IP ranges current. Failed DNS lookups cached for 1 hour — re-checked fast to recover from transient DNS issues.
+- `strict`: same as normal, plus forward DNS confirmation (the bot's PTR record's A/AAAA must resolve back to the original IP — catches attackers who set fake PTRs). Failed lookups cached longer (1 day).
+
+### When to Use Each Strictness
+
+| Situation | Recommended |
+|---|---|
+| Evaluating the library, want to see what it logs without risking blocks | `monitor-only` |
+| Most production deployments | `normal` |
+| Actively seeing bot spoofing attacks (fake Googlebot, fake GPTBot) | `strict` |
+| Behind a CDN that already terminates and validates DNS | `monitor-only` (you don't need double DNS) |
+| Real-time API where every millisecond of TTFB matters | `monitor-only` |
+| High-value target seeing scraping/spoofing attacks | `strict` |
+
+You can set `strictness` and then **override individual DNS settings** if needed. Example: `strictness => 'normal'` with `dns_verification.require_forward_confirm => true` to enable PTR spoof detection without otherwise escalating.
 
 ---
 
 ## Subsystem 1: Synchronous DNS Verification
 
-### Purpose
+### What it does
 
-Verifies that a request claiming to be from `Googlebot` actually comes from a Google IP. This is what stops malicious bots that spoof legitimate UAs.
+When a request claims to be `Googlebot` (UA match) and the IP isn't already in static Google ranges, the library performs a reverse DNS lookup to verify the claim. If the hostname suffix matches (e.g., `crawl-X.googlebot.com`), the bot is real. Otherwise, it's a spoofer.
 
 ### How it works
 
 ```
-Request arrives
+Request arrives claiming to be Googlebot
     │
     ▼
-Bot claimed by UA match (e.g., "Googlebot")
-    │
-    ▼
-IP in static CIDR ranges? ──Yes──▶ ALLOW (no DNS)
+IP in static Google CIDR ranges? ──Yes──▶ ALLOW (no DNS)
     │ No
     ▼
-Cache hit (adapter.get('bb:dns_verify:...'))? ──Yes──▶ cached result
+Cache hit on 'bb:dns_verify:<bin_ip>:googlebot.com'? ──Yes──▶ cached result
     │ No
     ▼
-gethostbyaddr($ip)            ◄── 40-300ms synchronous
+gethostbyaddr($ip)            ◄── 40-300ms synchronous, bounded by timeout_ms
     │
     ▼
-Suffix matches? ──No──▶ unverified → CHALLENGE/BLOCK
+Hostname ends in '.googlebot.com'?
+    │ No
+    ▼
+unverified → CHALLENGE/BLOCK based on bot category default action
+    │
     │ Yes
     ▼
-Forward confirm required? ──No──▶ verified → ALLOW
-    │ Yes
+require_forward_confirm? ──No──▶ verified → ALLOW
+    │ Yes (only in 'strict')
     ▼
-dns_get_record(host, DNS_A/AAAA) ◄── additional 40-300ms
+dns_get_record(host, DNS_A + DNS_AAAA) ◄── additional 40-300ms
     │
     ▼
-IP matches? ──Yes──▶ verified → ALLOW
+One of the A/AAAA records === $ip? ──Yes──▶ verified → ALLOW
     │ No
     ▼
-unverified → CHALLENGE/BLOCK
+unverified → CHALLENGE/BLOCK (PTR spoof detected)
 ```
-
-### Settings (all in `Configuration`)
-
-| Setting | Default | Purpose |
-|---|---|---|
-| `dns_verification_enabled` | `true` | Master kill switch — turn OFF for latency-critical APIs |
-| `dns_verification_timeout_ms` | `300` | Soft timeout for the entire reverse + forward lookup |
-| `dns_verification_require_forward_confirm` | `false` | Enable PTR-spoofing detection (catches attackers setting fake PTRs) |
-| `dns_verification_positive_ttl` | `604800` (7d) | Cache TTL for successfully verified IPs |
-| `dns_verification_negative_ttl` | `86400` (1d) | Cache TTL for failed verifications — re-checked sooner than positives |
 
 ### Cache key shapes
 
@@ -88,36 +120,60 @@ bb:reverse_dns:<bin2hex(inet_pton($ip))>           → "crawl-1-2-3.googlebot.co
 bb:dns_verify:<bin2hex(inet_pton($ip))>:<suffix>   → true | false
 ```
 
-Binary IP form (rather than text) normalizes IPv6 and avoids escaping issues with colons.
+Binary IP form normalizes IPv6 (no colons to escape) and is stable across adapter backends.
+
+### Settings (escape hatches — defaults controlled by `strictness`)
+
+| Setting | Default | When to override |
+|---|---|---|
+| `dns_verification.enabled` | `true` (in `normal`/`strict`) | Disable for latency-critical APIs |
+| `dns_verification.timeout_ms` | `300` | Lower if your DNS is fast; raise if you have slow DNS and many bots |
+| `dns_verification.require_forward_confirm` | `false` (in `normal`), `true` (in `strict`) | Enable in `normal` only when actively seeing PTR spoofing |
+| `dns_verification.positive_ttl` | `604800` (7d) | Shorter if you see bot IPs change hands quickly |
+| `dns_verification.negative_ttl` | `3600` (1h in `normal`), `86400` (1d in `strict`) | Shorter for faster recovery from DNS outages |
+
+### Cost
+
+| Operation | Latency |
+|---|---|
+| First request per bot IP per week | +40-300ms (one synchronous PTR lookup) |
+| Subsequent requests | 0ms (cache hit) |
+| Forward confirmation (strict only) | Additional +40-300ms |
+| Cross-request cache | Yes (adapter cache, configurable TTLs) |
+| Per-request cache | Yes (instance cache, request-scoped) |
 
 ### Pros and cons
 
-| ✓ Pros | ✗ Cons |
-|---|---|
-| Eliminates first-request false-positive window (catches regional/academic bots immediately) | 40-300ms latency on FIRST request per bot IP per week |
-| Catches PTR spoofing when forward-confirm is on | DNS server latency directly becomes request latency |
-| Multi-suffix sharing: one PTR lookup, used for all matching bot suffixes | Forward-confirm mode can FP legitimate IPv6-only bots |
-| Negative caching (1d) prevents repeated DNS for known-bad IPs | Hard dependency on the system DNS resolver being reachable |
+**Pros**
+- Eliminates the first-request false-positive window (catches regional/academic bots immediately on first visit)
+- Catches PTR spoofing when forward-confirm is on
+- Multi-suffix sharing: one PTR lookup serves all bots sharing a suffix (e.g., `meta_ai` and `facebook_catalog` both use `facebook.com`)
+- Negative caching prevents repeated DNS for known-bad IPs
+
+**Cons**
+- 40-300ms latency on first request per bot IP per week
+- Hard dependency on system DNS resolver being reachable
+- Forward-confirm mode can false-positive on IPv6-only legitimate bots
 
 ### Use this when
 
-- ✅ You need to defend against malicious bots claiming to be Google/Bing/etc.
+- ✅ You need to defend against bots claiming to be major search engines or AI crawlers
 - ✅ DNS resolver is fast and reliable (<100ms p99)
 - ✅ You're OK with one slow first request per bot per week
 
 ### Don't use this when
 
-- ❌ Every millisecond of TTFB matters (real-time APIs)
-- ❌ Your DNS resolver is unreliable or rate-limited
-- ❌ You're behind a CDN that already terminates and validates DNS
+- ❌ Every millisecond of TTFB matters (real-time APIs — set `dns_verification.enabled => false`)
+- ❌ Your DNS resolver is unreliable or rate-limited (frequent negative cache hits, users locked out for `negative_ttl` duration)
+- ❌ You're behind a CDN that already terminated and validated DNS (your CDN already did this work)
 
 ---
 
-## Subsystem 2: Async DNS — Dynamic IP Range Feeds
+## Subsystem 2: Async Dynamic IP Range Feeds
 
-### Purpose
+### What it does
 
-Fetches authoritative IP range lists from cloud providers (Cloudflare, AWS, GCP, Fastly) so BadBehaviour can recognize "this IP belongs to a Cloudflare load balancer" without hardcoding ranges that change weekly.
+Fetches authoritative IP range lists from cloud providers (Cloudflare, AWS, GCP, Fastly) and merges them with the static bot registry. Lets BadBehaviour recognize "this IP belongs to Cloudflare's edge" even when Cloudflare changes their ranges.
 
 ### How it works
 
@@ -151,67 +207,74 @@ adapter.get('bb:ip_ranges:merged')
     Next request sees warm cache
 ```
 
-### Settings (all in `Configuration`)
+### Settings
 
-| Setting | Default | Purpose |
+| Setting | Default | When to override |
 |---|---|---|
-| `dynamic_ip_ranges_enabled` | `true` | Master switch — set false to disable all dynamic range fetching |
-| `dynamic_ip_ranges_ttl` | `86400` (1d) | How long fetched ranges are cached before re-fetching |
-| `dynamic_ip_ranges_feeds` | `['aws','cloudflare','fastly','gcp']` | Which providers to fetch — trim to only what you actually use |
+| `dynamic_ip_ranges.enabled` | `true` (in `normal`/`strict`) | Disable if feeds are unreachable from your server |
+| `dynamic_ip_ranges.ttl` | `86400` (1d) | Shorter if providers change ranges frequently; longer if cache is precious |
+| `dynamic_ip_ranges.feeds` | `['aws','cloudflare','fastly','gcp']` | Trim to only providers you actually use |
 
 ### Pros and cons
 
-| ✓ Pros | ✗ Cons |
-|---|---|
-| Zero request-path latency — fetch happens after response | Experimental — provider JSON formats can change without notice |
-| Stale-cache fallback: if fetch fails, last-known-good is used | Empty cache on first deploy = no cloud IP recognition for 24h |
-| Each provider cached independently | 4 providers × 24h = up to 4 fetches per day per process |
-| Survives transient network failures | Async fetch on shared hosting may be killed at process exit |
-| Auto-scales — busy sites refresh more often naturally | Requires writable cache backend (file/Redis/Memcached) |
+**Pros**
+- Zero request-path latency — fetch happens after response
+- Stale-cache fallback: if fetch fails, last-known-good is used
+- Each provider cached independently
+- Auto-scales with traffic (busier sites refresh more often)
+- Survives transient network failures
+
+**Cons**
+- Provider JSON formats can change without notice (experimental flag, off by default in older configs)
+- Empty cache on first deploy = no cloud IP recognition for 24h
+- Async fetch via `register_shutdown_function` can be killed on shared hosting at process exit
+- Requires writable cache backend (file/Redis/Memcached)
 
 ### Use this when
 
 - ✅ You're behind Cloudflare/AWS/GCP/Fastly and need to recognize their health probes
-- ✅ You can tolerate up to 24h staleness on cloud IP ranges
 - ✅ You have writable cache storage
+- ✅ You can tolerate up to 24h staleness on cloud IP ranges
 
 ### Don't use this when
 
-- ❌ You're on shared hosting where `register_shutdown_function()` is unreliable
+- ❌ You're on shared hosting where `register_shutdown_function()` is unreliable (consider Subsystem 3 instead)
 - ❌ Your cache backend is read-only
 - ❌ You don't actually need cloud-provider IP recognition (most bots are already in static ranges)
 
 ---
 
-## Subsystem 3: On-Demand IP Range Refresh — "Web Cron" [PLANNED]
+## Subsystem 3: On-Demand IP Range Refresh ("Web Cron") — PLANNED
+
+### Status
+
+**Not yet implemented.** Documented here so the eventual implementation matches the intended UX. The configuration keys described below do not exist in the current code.
 
 ### Purpose
 
-A **cron substitute** for sites that can't run scheduled jobs (shared hosting, PaaS, containerized apps without CronJob support). Uses a **probabilistic lazy refresh** pattern: on each request, with low probability, check if the dynamic IP range cache is stale; if stale, fetch.
+A **cron substitute** for sites that can't run scheduled jobs (shared hosting, PaaS, containers without CronJob support). Uses a **probabilistic lazy refresh** pattern: on each request, with low probability, check if the dynamic IP range cache is stale; if stale, fetch.
 
-This feature is **not yet implemented** — included here for design documentation so the eventual implementation matches the intended UX.
-
-### How it would work (proposed)
+### How it will work
 
 ```
 Request N arrives
     │
     ▼
-Is dynamic_ip_ranges enabled AND on_demand_ip_refresh enabled?
+Is on_demand_ip_refresh enabled?
     │ No
     ▼
 (skip — no behavior change)
     │
     │ Yes
     ▼
-Roll random(1, on_demand_ip_refresh_probability) == 1?  (default 1/1000)
+Roll random(1, probability) == 1?  (default 1 in 1000)
     │ No (~99.9% of requests)
     ▼
 (skip — this request doesn't trigger anything)
     │
     │ Yes
     ▼
-Is cache younger than on_demand_ip_refresh_min_age?  (default 6h)
+Is cache younger than min_age?  (default 6h)
     │ Yes
     ▼
 (skip — too soon since last refresh)
@@ -225,46 +288,46 @@ Acquire cache mutex (TTL = 60s, prevents thundering herd)
     └──lock NOT acquired──▶ another worker is refreshing; skip
 ```
 
-### Settings (proposed — not yet in `Configuration`)
+### Planned settings
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `on_demand_ip_refresh_enabled` | `false` | Master switch — opt-in (off by default to avoid surprising existing users) |
-| `on_demand_ip_refresh_probability` | `1000` | 1-in-N chance per request to consider refreshing. 1000 = ~6 checks/hour on a 100 req/s site |
-| `on_demand_ip_refresh_min_age` | `21600` (6h) | Minimum seconds since last successful refresh before another is attempted |
-| `on_demand_ip_refresh_feeds` | inherits from `dynamic_ip_ranges_feeds` | Override the feed list for on-demand mode (rarely needed) |
-| `on_demand_ip_refresh_lock_ttl` | `60` | Mutex TTL in seconds — prevents multiple workers refreshing simultaneously |
-| `on_demand_ip_refresh_seed_on_install` | `true` | Eagerly seed cache at install/activation time when possible |
-| `on_demand_ip_refresh_snapshot_path` | `(built-in)` | Path to bundled JSON snapshot used as cold-start warmup |
+| `on_demand_ip_refresh.enabled` | `false` | Master switch — opt-in (off by default to avoid surprising existing users) |
+| `on_demand_ip_refresh.probability` | `1000` | 1-in-N chance per request to consider refreshing |
+| `on_demand_ip_refresh.min_age` | `21600` (6h) | Minimum seconds since last successful refresh |
+| `on_demand_ip_refresh.feeds` | inherits from `dynamic_ip_ranges.feeds` | Override the feed list for on-demand mode |
+| `on_demand_ip_refresh.lock_ttl` | `60` | Mutex TTL in seconds — prevents multiple workers refreshing simultaneously |
+| `on_demand_ip_refresh.seed_on_install` | `true` | Eagerly seed cache at install/activation time when possible |
+| `on_demand_ip_refresh.snapshot_path` | `(built-in)` | Path to bundled JSON snapshot for cold-start warmup |
 
 ### Pros and cons
 
-| ✓ Pros | ✗ Cons |
-|---|---|
-| Zero ops requirement — install and forget, no cron needed | Cold start: fresh install has empty cache until ~1000 requests accumulate |
-| Self-healing — if cache is stale for any reason, traffic naturally triggers refresh | Auto-scales with traffic — quiet sites have slow refresh cycles |
-| Naturally bounded — probability gate + cooldown + mutex prevents feed hammering | Multi-host coordination only works with shared cache backend (Redis/Memcached/DB) |
-| Alternative to Subsystem 2's `register_shutdown_function` which fails on some shared hosts | Probabilistic — no guarantee when refresh happens, only that it will eventually |
-| Ship a bundled JSON snapshot for cold-start warmup (mitigates empty-cache window) | Privacy: `register_shutdown_function` / mutex writes go through cache backend — same as Subsystem 2 |
+**Pros**
+- Zero ops requirement — install and forget, no cron needed
+- Self-healing — if cache is stale for any reason, traffic naturally triggers refresh
+- Auto-scales with traffic — higher-traffic sites refresh more often
+- Naturally bounded — probability × min_age × mutex prevents feed hammering
+- Alternative to Subsystem 2's `register_shutdown_function` which fails on some shared hosts
+- Bundled JSON snapshot mitigates cold-start window
 
-### Use this when
+**Cons**
+- Cold start: fresh install has empty cache until ~1000 requests accumulate
+- Auto-scales with traffic — quiet sites have slow refresh cycles
+- Multi-host coordination only works with shared cache backend (Redis/Memcached/DB)
+- Probabilistic — no guarantee when refresh happens, only that it eventually will
+- Requires implementation work (PLANNED — not yet in code)
+
+### Use this when (planned)
 
 - ✅ You don't have cron access (shared hosting, PaaS, containers without CronJob)
 - ✅ Subsystem 2's `register_shutdown_function` is unreliable in your environment
 - ✅ Your traffic volume is sufficient to trigger refreshes within a few hours
 
-### Don't use this when
+### Don't use this when (planned)
 
 - ❌ You already have cron — use `bin/update-ip-ranges.php` instead (more predictable)
 - ❌ Traffic is very low (<10 req/min) — refresh windows become very wide
 - ❌ You need deterministic refresh times for compliance/audit reasons
-
-### Design notes (from previous discussion)
-
-- **Cold-start mitigation**: Ship a bundled JSON snapshot of known-good ranges as of the release date. Used as warmup seed on first request, replaced on first successful refresh. Already discussed in design notes.
-- **Multi-host coordination**: Works correctly with Redis/Memcached/DB cache backends (mutex is shared). With file cache (default for `WackoWikiAdapter`), each host refreshes independently — acceptable in practice because probability × min_age keeps total fetches very low (e.g., 100 hosts × 1/1000 probability × 6h floor ≈ 4 fetches/day total).
-- **Failure modes**: All inherited from existing `FeedRegistry`/`CachedFeedDecorator` infrastructure — feed endpoint down → use stale cache, fetch failure logged once, retry on next trigger.
-- **Log noise**: Only log on state transitions (success/failure), not on every refresh attempt.
 
 ---
 
@@ -272,34 +335,33 @@ Acquire cache mutex (TTL = 60s, prevents thundering herd)
 
 ### By use case
 
-| Use case | Subsystem 1 (Sync) | Subsystem 2 (Async) | Subsystem 3 (Web Cron) | Rationale |
+| Use case | Sync DNS | Async ranges | Web cron | Rationale |
 |---|---|---|---|---|
-| **Personal blog, shared hosting, Cloudflare free** | ✅ ON | ✅ ON (default) | ✅ ON | No cron available; async is unreliable on shared host; web cron is the only option |
-| **Small business, has cron, Cloudflare** | ✅ ON | ✅ ON (default) | ❌ OFF | Cron does what web cron would do, but more predictably |
-| **E-commerce behind Cloudflare, has cron** | ✅ ON (tight timeout) | ✅ ON (default) | ❌ OFF | Sync catches spoofers; cron handles range refresh |
-| **High-traffic news site, Cloudflare** | ✅ ON | ✅ ON (default) | ❌ OFF | Async refresh happens frequently anyway from traffic volume |
-| **Latency-critical API behind AWS ELB** | ❌ OFF | ✅ ON (default) | depends | Sync DNS kills TTFB; async still needed for ELB IP recognition |
-| **SaaS behind ELB, k8s CronJob available** | depends | ✅ ON (default) | ❌ OFF | Cron does refresh; sync optional based on bot defense needs |
-| **Multi-host cluster, Redis cache, no external scheduler** | ✅ ON | ✅ ON (default) | ✅ ON | Shared Redis mutex works correctly across hosts |
-| **Air-gapped / locked-down network** | ❌ OFF | ❌ OFF | ❌ OFF | All subsystems require external network calls |
+| Personal blog, shared hosting | via `monitor-only` strictness → OFF | OFF | when implemented: ON | DNS verification OFF; static ranges cover ~all bots |
+| Small business, has cron, Cloudflare | via `normal` strictness → ON | ON | OFF | Cron does what web cron would do |
+| E-commerce behind Cloudflare, has cron | `normal` (or `strict` if scraping) | ON | OFF | Sync catches spoofers; cron handles range refresh |
+| High-traffic news site | `strict` | ON | OFF | Async refresh happens frequently from traffic volume |
+| Latency-critical API behind AWS ELB | `monitor-only` (override `dns_verification.enabled => false`) | ON | depends | Sync DNS would kill TTFB; async still needed for ELB IP recognition |
+| SaaS behind ELB, k8s CronJob available | `normal` | ON | OFF | Cron does refresh; sync optional based on bot defense needs |
+| Multi-host cluster, Redis cache, no external scheduler | `normal` | ON | when implemented: ON | Shared Redis mutex coordinates across hosts |
+| Air-gapped / locked-down network | `monitor-only` (override) | OFF | OFF | All subsystems require external network calls |
 
 ### By setting (which subsystem owns each)
 
-| Setting | Subsystem 1 | Subsystem 2 | Subsystem 3 | Default |
-|---|---|---|---|---|
-| `dns_verification_enabled` | ✓ controls | — | — | `true` |
-| `dns_verification_timeout_ms` | ✓ controls | — | — | `300` |
-| `dns_verification_require_forward_confirm` | ✓ controls | — | — | `false` |
-| `dns_verification_positive_ttl` | ✓ controls | — | — | `604800` |
-| `dns_verification_negative_ttl` | ✓ controls | — | — | `86400` |
-| `dynamic_ip_ranges_enabled` | — | ✓ controls | — | `true` |
-| `dynamic_ip_ranges_ttl` | — | ✓ controls | — | `86400` |
-| `dynamic_ip_ranges_feeds` | — | ✓ controls | — | `['aws','cloudflare','fastly','gcp']` |
-| `on_demand_ip_refresh_enabled` [PLANNED] | — | — | ✓ controls | `false` |
-| `on_demand_ip_refresh_probability` [PLANNED] | — | — | ✓ controls | `1000` |
-| `on_demand_ip_refresh_min_age` [PLANNED] | — | — | ✓ controls | `21600` |
-| `on_demand_ip_refresh_lock_ttl` [PLANNED] | — | — | ✓ controls | `60` |
-| `on_demand_ip_refresh_seed_on_install` [PLANNED] | — | — | ✓ controls | `true` |
+| Setting | Subsystem 1 (Sync) | Subsystem 2 (Async) | Subsystem 3 (Web Cron) |
+|---|---|---|---|
+| `dns_verification.enabled` | ✓ controls | — | — |
+| `dns_verification.timeout_ms` | ✓ controls | — | — |
+| `dns_verification.require_forward_confirm` | ✓ controls | — | — |
+| `dns_verification.positive_ttl` | ✓ controls | — | — |
+| `dns_verification.negative_ttl` | ✓ controls | — | — |
+| `dynamic_ip_ranges.enabled` | — | ✓ controls | — |
+| `dynamic_ip_ranges.ttl` | — | ✓ controls | — |
+| `dynamic_ip_ranges.feeds` | — | ✓ controls | — |
+| `on_demand_ip_refresh.enabled` [PLANNED] | — | — | ✓ controls |
+| `on_demand_ip_refresh.probability` [PLANNED] | — | — | ✓ controls |
+| `on_demand_ip_refresh.min_age` [PLANNED] | — | — | ✓ controls |
+| `on_demand_ip_refresh.lock_ttl` [PLANNED] | — | — | ✓ controls |
 
 ### By trade-off
 
@@ -323,174 +385,234 @@ Acquire cache mutex (TTL = 60s, prevents thundering herd)
 | Cloud provider JSON endpoint down | No effect | Stale cache used | Stale cache used |
 | Cache backend corrupted | Cache miss → fresh DNS | Cache miss → async fetch | Cache miss → next trigger fetches |
 | Process killed mid-fetch | No effect (sync completes before response) | Fetch lost, retry next process | Fetch lost, retry on next trigger |
-| Negative cache poisoning | Respects 1d TTL, re-verifies after | No effect | No effect |
+| Negative cache poisoning | Respects `negative_ttl` (1h default in `normal`), re-verifies after | No effect | No effect |
 | Cache backend full | Log + skip (no cache) | Log + skip (no async fetch on next) | Log + skip (no refresh on next) |
 | Worker crashes mid-refresh | N/A | Partial cache lost, next process retries | Partial cache lost, next trigger retries |
 
 ---
 
+## Cache Behavior
+
+### Key shapes
+
+```
+bb:reverse_dns:<bin2hex(inet_pton($ip))>           → "crawl-1-2-3.googlebot.com"
+bb:dns_verify:<bin2hex(inet_pton($ip))>:<suffix>   → true | false
+bb:ip_ranges:merged                                → array<bot_id, CIDR[]>
+```
+
+Binary IP form normalizes IPv6 (no colons to escape) and is stable across adapter backends.
+
+### TTL strategy by strictness
+
+| Strictness | Positive TTL | Negative TTL | Rationale |
+|---|---|---|---|
+| `monitor-only` | n/a | n/a | DNS verification disabled |
+| `normal` | 7 days | 1 hour | Verified IPs are stable; failed IPs get re-checked fast to recover from transient DNS issues |
+| `strict` | 30 days | 1 day | Tighter caching — verified IPs almost never change; failed IPs are more likely to be permanently bad (PTR spoofers don't usually fix their PTRs) |
+
+### Multi-suffix sharing
+
+When multiple bots share a DNS suffix (e.g., `meta_ai` and `facebook_catalog` both use `facebook.com`), they share the same reverse DNS cache entry for the IP. The PTR lookup happens **once per IP**, then each suffix is checked against the cached hostname. Forward confirmation (when enabled) is per-suffix since it involves different queries.
+
+---
+
+## False Positive Considerations
+
+The DNS subsystems have these false positive risks:
+
+### Sync verification FP risk
+
+| Risk | Mitigation |
+|---|---|
+| IPv6-only bots fail forward-confirm (strict mode) | Default `require_forward_confirm` is `false` in `normal` strictness |
+| Regional search engines with unresolvable DNS at first visit | Cached after first attempt; failed lookups re-checked after `negative_ttl` |
+| Bot operates from a host with a generic PTR (e.g., `host.example.com`) | Cannot be verified as a major bot → CHALLENGE, not BLOCK (in `normal`) |
+| Transient DNS outage → all bots look unverified for `negative_ttl` duration | `negative_ttl` is 1h in `normal` (not 24h) — fast recovery |
+
+### Async ranges FP risk
+
+| Risk | Mitigation |
+|---|---|
+| Cloud provider range changes between fetches | TTL=24h is short enough for most changes; static ranges are fallback |
+| Stale cache used if feed endpoint down | Stale cache is better than no cache (cloud IPs still recognized until next fetch) |
+| Empty cache on first deploy | [PLANNED] bundled snapshot seeds cache; in the meantime, static ranges cover the most common cloud IPs |
+
+### Web cron FP risk (planned)
+
+| Risk | Mitigation |
+|---|---|
+| Multi-host thundering herd | Mutex via shared cache backend (Redis/Memcached) |
+| Cold start window before first refresh | [PLANNED] bundled snapshot as warmup seed |
+| Feed endpoint down | CachedFeedDecorator's stale-cache fallback (existing infrastructure) |
+
+---
+
+## Decision Flowchart
+
+```
+START: Do you need to verify bots claiming to be Google/Bing/etc.?
+    │
+    ├──No──▶ Set strictness to 'monitor-only' or override
+    │         dns_verification.enabled => false.
+    │         You're done.
+    │
+    └──Yes
+         │
+         ▼
+    Is DNS lookup latency acceptable (<300ms p99)?
+         │
+         ├──No──▶ Set strictness to 'monitor-only' or override
+         │         dns_verification.enabled => false.
+         │         Rely on static CIDR ranges + behavioral detection.
+         │         (Most major bots are already covered by static ranges.)
+         │
+         └──Yes
+              │
+              ▼
+    Are you behind a CDN that already terminates DNS?
+              │
+              ├──Yes──▶ Use strictness 'normal' (no forward-confirm).
+              │         CDN already validated; double-check is redundant.
+              │
+              └──No
+                       │
+                       ▼
+    Have you observed PTR-spoofing attacks?
+                       │
+                       ├──No──▶ Use strictness 'normal' (default).
+                       │         require_forward_confirm stays false.
+                       │
+                       └──Yes──▶ Use strictness 'strict'.
+                                  require_forward_confirm becomes true.
+
+
+───────────────────────────────────────────────────────────────
+
+
+START: Do you need dynamic IP ranges from cloud providers?
+    │
+    ├──No──▶ Override dynamic_ip_ranges.enabled => false.
+    │         Static ranges cover ~all common cases.
+    │
+    └──Yes
+         │
+         ▼
+    Can you set up a cron job?
+         │
+         ├──Yes──▶ Use strictness 'normal' or 'strict'.
+         │         async ranges ON. Run bin/update-ip-ranges.php
+         │         every 6-24h. Keep async enabled for safety net.
+         │
+         └──No──▶ Use strictness 'normal' or 'strict'.
+                  async ranges ON (default).
+                  When Subsystem 3 ships, enable on_demand_ip_refresh.
+                  Until then, accept that cache may be stale on shared
+                  hosting until process restart fetches it.
+```
+
+---
+
 ## Recommended Configurations
 
-### 1. Minimal (default — recommended for most sites)
+### Minimal (default — recommended for most sites)
 
 ```php
+'preset'     => 'minimal',
+'strictness' => 'normal',
+```
+
+**Effect:** Sync DNS verification ON, async ranges ON, no forward-confirm, conservative cache TTLs. Covers ~95% of bot defenses with FP-safe defaults.
+
+### Production with cron
+
+```php
+'preset'     => 'minimal',
+'strictness' => 'normal',
 'dns_verification' => [
-    'enabled' => true,
-    'timeout_ms' => 300,
-    'require_forward_confirm' => false,
-    'positive_ttl' => 604800,
-    'negative_ttl' => 86400,
+    'timeout_ms' => 200,            // tighter if your DNS is fast
 ],
 'dynamic_ip_ranges' => [
-    'enabled' => true,             // ON by default per your spec
-    'ttl' => 86400,
-    'feeds' => ['aws', 'cloudflare', 'fastly', 'gcp'],
+    'feeds' => ['cloudflare', 'aws'],   // only what you actually use
 ],
-// on_demand_ip_refresh NOT configured (default: disabled)
 ```
 
-**When**: Most sites. Static ranges cover ~95% of bots; sync DNS catches the rest; async keeps cloud IPs fresh.
+**Cron:** `0 */6 * * * php /path/to/bin/update-ip-ranges.php`
 
-### 2. Production with cron (preferred when cron is available)
+### Production under attack (PTR spoofing observed)
 
 ```php
-'dns_verification' => [
-    'enabled' => true,
-    'timeout_ms' => 200,            // Tighter timeout for production
-    'require_forward_confirm' => false,
-    'positive_ttl' => 604800,
-    'negative_ttl' => 86400,
-],
-'dynamic_ip_ranges' => [
-    'enabled' => true,
-    'ttl' => 86400,
-    'feeds' => ['cloudflare', 'aws'],   // Only what you actually use
-],
+'preset'     => 'full',          // expand bot coverage
+'strictness' => 'strict',
 ```
 
-**Cron**:
-```cron
-0 */6 * * * php /path/to/bin/update-ip-ranges.php
-```
+**Effect:** All DNS verification ON including forward-confirm. Catches PTR spoofers. Tighter cache TTLs. Use this when actively seeing bot spoofing attacks.
 
-**When**: Production servers behind Cloudflare/AWS with available cron. The cron job pre-warms the cache so the async fetch in Subsystem 2 rarely fires.
-
-### 3. Production, no cron, shared hosting
+### Latency-critical API
 
 ```php
+'preset'     => 'minimal',
+'strictness' => 'normal',
 'dns_verification' => [
-    'enabled' => true,
-    'timeout_ms' => 300,
-    'require_forward_confirm' => false,
-    'positive_ttl' => 604800,
-    'negative_ttl' => 86400,
+    'enabled' => false,           // user override after strictness
 ],
 'dynamic_ip_ranges' => [
     'enabled' => true,
-    'ttl' => 86400,
-    'feeds' => ['cloudflare'],   // Only provider you use
-],
-'on_demand_ip_refresh' => [     // [PLANNED]
-    'enabled' => true,
-    'probability' => 1000,
-    'min_age' => 21600,
-    'seed_on_install' => true,
+    'feeds' => ['aws'],           // only ELB ranges matter
 ],
 ```
 
-**When**: Production on shared hosting or PaaS without cron. Web cron keeps ranges fresh.
+**Effect:** No sync DNS (TTFB-safe). Async ranges still recognize AWS ELB IPs. Forward-confirm disabled. Use for APIs behind load balancers where every millisecond counts.
 
-### 4. Maximum defense (PTR spoofing observed)
+### Behind CDN with no cron (shared hosting)
 
 ```php
-'dns_verification' => [
-    'enabled' => true,
-    'timeout_ms' => 300,
-    'require_forward_confirm' => true,    // Catches PTR spoofing
-    'positive_ttl' => 2592000,            // 30d — verified IPs don't change
-    'negative_ttl' => 3600,               // 1h — re-check failures quickly
-],
-'dynamic_ip_ranges' => [
-    'enabled' => true,
-    'ttl' => 86400,
-    'feeds' => ['cloudflare', 'aws', 'gcp', 'fastly'],
-],
+'preset'     => 'minimal',
+'strictness' => 'normal',
 ```
 
-**When**: High-value targets seeing active bot spoofing attacks. Accept the IPv6 FP risk of forward-confirm.
+**Effect:** Sync DNS verification ON (catches spoofers). Async ranges ON (cache may go stale on shared hosting until process restart, but static ranges cover most cases). When Subsystem 3 ships, enable `on_demand_ip_refresh` for self-healing cache.
 
-### 5. Latency-critical API behind AWS ELB
+### Evaluating the library
 
 ```php
-'dns_verification' => [
-    'enabled' => false,           // OFF — sync DNS would kill TTFB
-],
-'dynamic_ip_ranges' => [
-    'enabled' => true,             // Still needed for ELB IP recognition
-    'ttl' => 86400,
-    'feeds' => ['aws'],            // Only ELB ranges matter for this use case
-],
-// on_demand_ip_refresh stays OFF if you have a scheduler
-// (ECS task definition, k8s CronJob, etc.); enable if you don't
+'preset'     => 'minimal',
+'strictness' => 'monitor-only',
 ```
 
-**When**: API endpoint behind AWS ELB where every millisecond of TTFB matters. Async keeps ELB IPs recognized without adding request-path latency.
-
-### 6. Multi-host cluster with Redis cache, no external scheduler
-
-```php
-'dns_verification' => [
-    'enabled' => true,
-    'timeout_ms' => 300,
-    'require_forward_confirm' => false,
-    'positive_ttl' => 604800,
-    'negative_ttl' => 86400,
-],
-'dynamic_ip_ranges' => [
-    'enabled' => true,
-    'ttl' => 86400,
-    'feeds' => ['cloudflare', 'aws'],
-],
-'on_demand_ip_refresh' => [     // [PLANNED]
-    'enabled' => true,
-    'probability' => 1000,
-    'min_age' => 21600,
-    'lock_ttl' => 60,             // Shared via Redis — coordinates across hosts
-],
-```
-
-**When**: Multi-host cluster using Redis cache, no external scheduler available. Redis-backed mutex coordinates refresh across hosts.
+**Effect:** Log everything, block nothing. Watch the `bad_behaviour` table for 7 days to see what would be blocked. Then decide whether to escalate to `normal` or `strict`.
 
 ---
 
-## Quick-Reference Summary
+## Quick Reference
 
-| Need | Setting to change | Value |
-|---|---|---|
-| Verify Google/Bing bots are real | `dns_verification_enabled` | `true` |
-| Catches PTR spoofing | `dns_verification_require_forward_confirm` | `true` |
-| Tolerate slow DNS | `dns_verification_timeout_ms` | `500-1000` |
-| Update cloud IP ranges (async) | `dynamic_ip_ranges_enabled` | `true` (default) |
-| Use only specific cloud providers | `dynamic_ip_ranges_feeds` | `['cloudflare']` etc. |
-| Update cloud IP ranges from cron | `bin/update-ip-ranges.php` | every 6-24h |
-| Update cloud IP ranges without cron [PLANNED] | `on_demand_ip_refresh_enabled` | `true` |
-| Tune refresh probability [PLANNED] | `on_demand_ip_refresh_probability` | e.g., `500` for higher traffic sites |
-| Minimum time between refreshes [PLANNED] | `on_demand_ip_refresh_min_age` | seconds |
-| Tune cache lifetimes | `dns_verification_positive_ttl` / `_negative_ttl` | days |
+### One-knob answers
+
+| Want this? | Set strictness to |
+|---|---|
+| Log only, block nothing ambiguous | `monitor-only` |
+| Standard bot defense (recommended) | `normal` |
+| Maximum defense under attack | `strict` |
+| Disable sync DNS but keep async ranges | `normal` + override `dns_verification.enabled => false` |
+| Disable all DNS infrastructure | `monitor-only` |
+
+### Escape-hatch settings (rarely touched)
+
+| Need | Setting |
+|---|---|
+| Tighter DNS lookup budget | `dns_verification.timeout_ms` |
+| Catches PTR spoofers | `dns_verification.require_forward_confirm` (or use `strict`) |
+| Faster recovery from DNS outages | `dns_verification.negative_ttl` (lower) |
+| Trim cloud providers to only what you use | `dynamic_ip_ranges.feeds` |
+| Update cloud IPs from cron | `bin/update-ip-ranges.php` every 6-24h |
+| Update cloud IPs without cron [PLANNED] | `on_demand_ip_refresh.enabled => true` |
+
+### Status legend
+
+| Symbol | Meaning |
+|---|---|
+| ✅ | Implemented and active by default at this strictness |
+| ❌ | Disabled at this strictness |
+| 🔜 | Planned but not yet implemented |
 
 ---
-
-## Status of Subsystem 3 (Web Cron)
-
-**Status: PLANNED — not yet implemented.**
-
-The settings described above (`on_demand_ip_refresh_*`) and the `OnDemandRefresher` class are **not yet in the codebase**. They are documented here so that when implementation begins, the design intent is clear and the eventual Configuration schema matches the use cases enumerated above.
-
-When implementing:
-1. Add settings to `Configuration` with defaults as documented
-2. Create `Util/OnDemandRefresher.php` with `consider_refresh()` method
-3. Wire into `BadBehaviour::run_internal()` as a no-op call when disabled
-4. Bundle a snapshot JSON file in `config/snapshots/` for cold-start warmup
-5. Add install-hook integration for `seed_on_install` (per-adapter)
-
-The three subsystems remain **independent and composable**. Most installations want Subsystems 1 + 2 (the defaults). Subsystem 3 is the right addition when no external scheduler is available.
