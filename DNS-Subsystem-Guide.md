@@ -6,22 +6,22 @@ BadBehaviour 3.0 uses DNS at three different points in its detection pipeline. T
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│                  Operator's view                                      │
+│                  Operator's view                                     │
 ├──────────────────────────────────────────────────────────────────────┤
 │                                                                      │
 │   preset:        minimal                                             │
 │   strictness:    normal                                              │
 │                                                                      │
-│   → DNS infrastructure picks itself: which subsystems run,          │
+│   → DNS infrastructure picks itself: which subsystems run,           │
 │     which are disabled, what cache TTLs to use.                      │
 │                                                                      │
 ├──────────────────────────────────────────────────────────────────────┤
-│                  Implementation (hidden from operator)                │
+│                  Implementation (hidden from operator)               │
 ├──────────────────────────────────────────────────────────────────────┤
 │                                                                      │
-│   1. Synchronous DNS verification    ← catches bot spoofers         │
-│   2. Async dynamic IP range feeds    ← keeps cloud-IP list current  │
-│   3. On-demand cache refresh         ← cron substitute [PLANNED]   │
+│   1. Synchronous DNS verification    ← catches bot spoofers          │
+│   2. Async dynamic IP range feeds    ← keeps cloud-IP list current   │
+│   3. On-demand cache refresh         ← cron substitute [PLANNED]     │
 │                                                                      │
 └──────────────────────────────────────────────────────────────────────┘
 ```
