@@ -94,7 +94,7 @@ $config  = Configuration::from_array([], $adapter);  // uses all defaults
 $bb      = new BadBehaviour($config);
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);  // sends 403 / challenge HTML and exits
 }
 ```
@@ -286,7 +286,7 @@ $config  = Configuration::from_array([
 $bb = new BadBehaviour($config);
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 
@@ -322,7 +322,7 @@ foreach ($urls_to_generate as $url) {
     );
 
     $result = $bb->run_test_package($package);
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         echo "Skipping $url: blocked\n";
         continue;
     }
@@ -363,7 +363,7 @@ $config  = Configuration::from_array([
 $bb = new BadBehaviour($config);
 $result = $bb->run();
 
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     // For APIs, return JSON instead of HTML
     if ($result->requires_challenge()) {
         http_response_code(403);
@@ -451,7 +451,7 @@ add_action('init', function () {
     $bb = new BadBehaviour\Core\BadBehaviour($config);
     $result = $bb->run();
 
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         $bb->handle_result($result);
     }
 }, 1);  // priority 1 = early in the lifecycle
@@ -485,7 +485,7 @@ function badbehaviour_kernel_request($request) {
     $bb      = new BadBehaviour($config);
 
     $result = $bb->run();
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         $bb->handle_result($result);
     }
 }
@@ -585,7 +585,7 @@ class PlgSystemBadBehaviour extends CMSPlugin
         $bb = new BadBehaviour($config);
         $result = $bb->run();
 
-        if (!$result->is_allowed()) {
+        if ($result->is_actionable()) {
             $bb->handle_result($result);
         }
     }
@@ -618,7 +618,7 @@ use BadBehaviour\Configuration;
     $bb = new BadBehaviour($config);
 
     $result = $bb->run();
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         $bb->handle_result($result);
     }
 })();
@@ -655,7 +655,7 @@ class BadBehaviourMiddleware
     public function handle($request, Closure $next)
     {
         $result = $this->bb->run();
-        if (!$result->is_allowed()) {
+        if ($result->is_actionable()) {
             // Use Laravel's exception handler for cleaner integration
             throw new \App\Exceptions\BadBehaviourBlockedException($result);
         }
@@ -734,7 +734,7 @@ class BadBehaviourSubscriber implements EventSubscriberInterface
         if (!$event->isMainRequest()) return;
 
         $result = $this->bb->run();
-        if (!$result->is_allowed()) {
+        if ($result->is_actionable()) {
             // Symfony's exception handling is cleaner
             throw new \App\Exception\BadBehaviourBlocked($result);
         }
@@ -805,7 +805,7 @@ $app->add(function ($request, $handler) use ($bb) {
     );
 
     $result = $bb->run_test_package($package);
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         $response = new \Slim\Psr7\Response();
         return $response->withStatus($result->http_status())
             ->withHeader('Content-Type', 'application/json')
@@ -841,7 +841,7 @@ The simplest possible integration is 4 lines:
 require 'vendor/autoload.php';
 $bb = BadBehaviour\Core\BadBehaviour::withAdapter(new \BadBehaviour\Adapter\GenericAdapter());
 $result = $bb->run();
-if (!$result->is_allowed()) $bb->handle_result($result);
+if ($result->is_actionable()) $bb->handle_result($result);
 // Your framework continues here...
 ```
 
@@ -1036,7 +1036,7 @@ use BadBehaviour\Adapter\YourPlatformAdapter;
 $adapter = new YourPlatformAdapter($your_db);
 $bb      = BadBehaviour::withAdapter($adapter);
 $result  = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```

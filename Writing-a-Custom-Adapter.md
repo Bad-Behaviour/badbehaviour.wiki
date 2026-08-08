@@ -258,7 +258,7 @@ $adapter = new \YourApp\Integration\MinimalAdapter();
 $config  = Configuration::from_array([], $adapter);
 $bb      = new BadBehaviour($config);
 $result  = $bb->run();
-if (!$result->is_allowed()) $bb->handle_result($result);
+if ($result->is_actionable()) $bb->handle_result($result);
 ```
 
 **Trade-offs:**
@@ -560,7 +560,7 @@ $adapter = new \YourApp\Integration\StandardAdapter(
 
 $bb = BadBehaviour::withAdapter($adapter);
 $result = $bb->run();
-if (!$result->is_allowed()) $bb->handle_result($result);
+if ($result->is_actionable()) $bb->handle_result($result);
 ```
 
 **Trade-offs:**
@@ -862,7 +862,7 @@ $adapter = new \YourApp\Integration\ProductionAdapter(
 
 $bb = BadBehaviour::withAdapter($adapter);
 $result = $bb->run();
-if (!$result->is_allowed()) $bb->handle_result($result);
+if ($result->is_actionable()) $bb->handle_result($result);
 ```
 
 **Trade-offs:**
@@ -1551,7 +1551,7 @@ $adapter = new MyPlatformAdapter($my_db);
 $bb = BadBehaviour::withAdapter($adapter);
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```

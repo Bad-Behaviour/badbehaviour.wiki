@@ -152,7 +152,7 @@ $config  = Configuration::from_array([
 $bb = new BadBehaviour($config);
 $result = $bb->run();
 
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);   // exits with 403 / challenge HTML
 }
 
@@ -196,7 +196,7 @@ $wgExtensionFunctions[] = function () {
     $bb     = new BadBehaviour($config);
 
     $result = $bb->run();
-    if (!$result->is_allowed()) {
+    if ($result->is_actionable()) {
         $bb->handle_result($result);
     }
 };
@@ -220,7 +220,7 @@ $adapter = new WackoWikiAdapter($db);
 $bb      = BadBehaviour::withAdapter($adapter);  // loads config/bb_config.php
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```
@@ -278,7 +278,7 @@ class BadBehaviourMiddleware
     public function handle($request, Closure $next)
     {
         $result = $this->bb->run();
-        if (!$result->is_allowed()) {
+        if ($result->is_actionable()) {
             $this->bb->handle_result($result);
         }
         return $next($request);

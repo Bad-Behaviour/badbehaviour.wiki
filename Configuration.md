@@ -531,7 +531,7 @@ $custom = [
 $bb = BadBehaviour::withAdapter($adapter, $custom);
 $result = $bb->run();
 
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```

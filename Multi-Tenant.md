@@ -93,7 +93,7 @@ $config = Configuration::from_array(
 $bb = new BadBehaviour($config, $registry);
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```
@@ -225,7 +225,7 @@ $tenant_id = matchTenant($_SERVER['HTTP_HOST'] ?? '');
 $bb = bootTenant($tenant_id);
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```
@@ -462,7 +462,7 @@ $booter = new TenantBooter($pdo);
 $bb = $booter->boot('tenant-abc-123');
 
 $result = $bb->run();
-if (!$result->is_allowed()) {
+if ($result->is_actionable()) {
     $bb->handle_result($result);
 }
 ```
