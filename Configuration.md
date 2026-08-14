@@ -138,6 +138,7 @@ return [
 ```
 
 See **[Custom Registries](./Custom-Registries)** for the full reference: presets (`full` / `minimal` / `verified-only` / `no-ai` / `no-seo` / `eu-only` / `human-only` / `custom`), category filters, additions, multi-tenant patterns, and the underlying `RegistryInterface` implementations (`DefaultRegistry`, `FilteredRegistry`, `MergedRegistry`, `InMemoryRegistry`, `CustomRegistry`, `EmptyRegistry`).
+
 ---
 
 ## Configuration Profiles (Recommended Starting Point)
