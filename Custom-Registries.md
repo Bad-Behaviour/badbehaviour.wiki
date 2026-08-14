@@ -258,17 +258,28 @@ Errors are logged via `$adapter->log('warning', 'Invalid registry entry', [...])
 
 ## Category Filtering
 
-Category filters are applied **after** preset selection. The order is:
+Category filters are applied **after** preset selection. There are three distinct filter verbs, each with unambiguous semantics:
+
+| Filter | Semantic | Use case |
+|---|---|---|
+| `exclude_categories` | Subtractive — drops bots in these categories | "I don't want SEO crawlers" |
+| `include_categories` | **Additive** — merges bots from the full registry whose category matches | "Make sure cloud_infrastructure is always present" |
+| `only_categories` | Restrictive — keeps ONLY bots in these categories | "Closed intranet: only monitoring + cloud" |
+
+**Common mistake:** Using `include_categories` expecting it to restrict the registry. It does the opposite — it merges more bots in.
+
+The filter chain is applied in this fixed order:
 
 1. **Preset** loads a base set of bots
 2. **`exclude_categories`** removes bots in these categories
-3. **`include_categories`** re-adds bots in these categories (overrides exclude)
-4. **`exclude_bots`** removes specific bots by ID
+3. **`exclude_bots`** removes specific bots by ID
+4. **`include_categories`** merges bots from the full registry whose category matches (additive)
+5. **`only_categories`** restricts to ONLY the listed categories (if set)
+6. **`additions`** appends custom bots
 
 ### Examples
 
 **Block all SEO crawlers, keep everything else:**
-
 ```php
 return [
     'preset' => 'full',
@@ -276,39 +287,41 @@ return [
 ];
 ```
 
-**Keep only monitoring and cloud infrastructure (for a tight internal tool):**
-
+**Minimal preset, but ensure cloud probes are always present (safety net):**
 ```php
 return [
-    'preset' => 'human-only',           // Start empty
-    'include_categories' => [           // Then add only these
-        'monitoring',
-        'cloud_infrastructure',
-    ],
+    'preset' => 'minimal',
+    'include_categories' => ['cloud_infrastructure'],  // additive merge
 ];
 ```
+This gives you ~30 minimal bots PLUS all cloud_infrastructure bots (~35 total). The cloud probes are merged from the full registry, not restricting the minimal selection.
+
+**Closed intranet with only monitoring + cloud:**
+```php
+return [
+    'preset' => 'full',
+    'only_categories' => ['monitoring', 'cloud_infrastructure'],
+];
+```
+This restricts to ~10 bots total (monitoring + cloud only). Use `only_categories` (not `include_categories`) when you genuinely want a strict whitelist.
 
 **Force-include cloud_infrastructure no matter what:**
-
 ```php
 return [
     'preset' => 'no-ai',
     'exclude_categories' => ['cloud_infrastructure'],  // accidentally removes CDN probes!
-    'include_categories' => ['cloud_infrastructure'],  // ← forces it back in
+    'include_categories' => ['cloud_infrastructure'],  // ← adds them back
 ];
 ```
-
-This is the **safest pattern** if you're doing aggressive filtering — always include `cloud_infrastructure`.
+With the additive semantic, `include_categories` adds cloud probes back after `exclude_categories` removes them. Safe pattern.
 
 **Remove a specific bot but keep its category:**
-
 ```php
 return [
     'preset' => 'full',
     'exclude_bots' => ['petal', 'brightdata', 'semantic_scholar'],
 ];
 ```
-
 Useful for removing specific bots that you have a particular reason to exclude (e.g., a bot is malfunctioning, or you have a private agreement).
 
 ### Filter chains (execution order)
